@@ -19,8 +19,8 @@ Checkers. It exposes every existing WS Checker endpoint through a clean API
 subdomain while keeping the `/api` path prefix.
 
 ```text
-https://api.richxguyy.com/api/v1/check
-https://api.richxguyy.com/api/v1/batch-check
+https://api.richxguyy.com/api/ws/v1/check
+https://api.richxguyy.com/api/ws/v1/batch-check
 https://api.richxguyy.com/api/public-status
 https://api.richxguyy.com/healthz
 ```
@@ -121,7 +121,7 @@ Do not place API keys in URL query strings. Requests containing `key`, `token`, 
 ## Single WhatsApp number check
 
 ```bash
-curl "https://api.richxguyy.com/api/v1/check?number=919999999999" \
+curl "https://api.richxguyy.com/api/ws/v1/check?number=919999999999" \
   -H "Authorization: Bearer YOUR_API_KEY"
 ```
 
@@ -142,7 +142,7 @@ Example response:
 ## Batch WhatsApp number check
 
 ```bash
-curl -X POST "https://api.richxguyy.com/api/v1/batch-check" \
+curl -X POST "https://api.richxguyy.com/api/ws/v1/batch-check" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -d '{"numbers":["919999999999","918888888888"]}'
