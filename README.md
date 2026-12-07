@@ -29,6 +29,8 @@ intentionally excluded. `/status` and `/status.rss` redirect to
 
 - [`main`](https://github.com/m11galaxym581/TheBlazeCheckers/tree/main) — complete
   multi-host project
+- [`api`](https://github.com/m11galaxym581/TheBlazeCheckers/tree/api) — standalone
+  API-only service
 - [`status`](https://github.com/m11galaxym581/TheBlazeCheckers/tree/status) —
   standalone public status portal
 
@@ -134,6 +136,25 @@ Legacy paths:
 /status.rss -> https://status.richxguyy.com/status.rss
 ```
 
+## API subdomain
+
+All endpoints keep the `/api` prefix and are available through:
+
+```text
+https://api.richxguyy.com/api/*
+```
+
+This branch includes an Nginx API host block, so `api.richxguyy.com` can be added
+as a custom domain on the same WS Checker service. For a separate deployment, use
+the [`api` branch](https://github.com/m11galaxym581/TheBlazeCheckers/tree/api).
+
+```text
+https://api.richxguyy.com/api/v1/check
+https://api.richxguyy.com/api/v1/batch-check
+https://api.richxguyy.com/api/public-status
+https://api.richxguyy.com/healthz
+```
+
 ## API
 
 Send API keys only in headers:
@@ -151,14 +172,14 @@ X-API-Key: YOUR_API_KEY
 Single check:
 
 ```bash
-curl "https://ws-checker.richxguyy.com/api/v1/check?number=919999999999" \
+curl "https://api.richxguyy.com/api/v1/check?number=919999999999" \
   -H "Authorization: Bearer YOUR_API_KEY"
 ```
 
 Batch check:
 
 ```bash
-curl -X POST "https://ws-checker.richxguyy.com/api/v1/batch-check" \
+curl -X POST "https://api.richxguyy.com/api/v1/batch-check" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -d '{"numbers":["919999999999","918888888888"]}'
@@ -170,7 +191,7 @@ API keys are rejected before proxying.
 The standalone status portal reads:
 
 ```text
-GET https://ws-checker.richxguyy.com/api/public-status
+GET https://api.richxguyy.com/api/public-status
 ```
 
 ## WhatsApp nodes
@@ -219,7 +240,7 @@ php -l php/router.php
 Health check:
 
 ```bash
-curl --fail https://ws-checker.richxguyy.com/api/public-status
+curl --fail https://api.richxguyy.com/api/public-status
 ```
 
 ## Upgrade notes
