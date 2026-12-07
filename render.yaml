@@ -10,4 +10,4 @@ services:
       - key: TRUST_PROXY
         value: "true"
       - key: WS_STATUS_UPSTREAM
-        value: https://ws-checker.richxguyy.com
+        value: https://api.richxguyy.com

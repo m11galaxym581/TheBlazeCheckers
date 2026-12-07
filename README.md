@@ -26,7 +26,7 @@ storage requirements.
 The portal reads live data from the WS Checker API:
 
 ```text
-https://ws-checker.richxguyy.com/api/public-status
+https://api.richxguyy.com/api/public-status
 ```
 
 ## Related branches
@@ -35,6 +35,8 @@ https://ws-checker.richxguyy.com/api/public-status
   multi-host project
 - [`ws-checker`](https://github.com/m11galaxym581/TheBlazeCheckers/tree/ws-checker) —
   standalone WhatsApp checker application
+- [`api`](https://github.com/m11galaxym581/TheBlazeCheckers/tree/api) — standalone
+  API gateway
 
 ## Architecture
 
@@ -48,9 +50,9 @@ Nginx + PHP status page
    `-- /status.rss -> PHP RSS renderer
 ```
 
-The Node proxy forwards only `/api/*` requests to the configured WS Checker
-upstream. The upstream host is fixed by `WS_STATUS_UPSTREAM`; request input cannot
-change the destination.
+The Node proxy forwards only `/api/*` requests to the configured API gateway.
+The upstream host is fixed by `WS_STATUS_UPSTREAM`; request input cannot change
+the destination.
 
 ## Requirements
 
@@ -91,7 +93,7 @@ Open `http://localhost:10000`.
 | `PORT` | `10000` in Docker | Public Nginx port |
 | `NODE_ENV` | `production` | Runtime mode |
 | `TRUST_PROXY` | `true` | Trust Render/Nginx proxy headers |
-| `WS_STATUS_UPSTREAM` | `https://ws-checker.richxguyy.com` | Fixed status/API upstream |
+| `WS_STATUS_UPSTREAM` | `https://api.richxguyy.com` | Fixed status/API upstream |
 
 The internal Node proxy uses `NODE_API_HOST=127.0.0.1` and `NODE_API_PORT=3001`,
 set automatically by the container entrypoint.

@@ -3,7 +3,7 @@
 const http = require("http");
 const https = require("https");
 
-const upstream = new URL(process.env.WS_STATUS_UPSTREAM || "https://ws-checker.richxguyy.com");
+const upstream = new URL(process.env.WS_STATUS_UPSTREAM || "https://api.richxguyy.com");
 if (!["http:", "https:"].includes(upstream.protocol)) {
     throw new Error("WS_STATUS_UPSTREAM must use HTTP or HTTPS.");
 }
