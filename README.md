@@ -303,6 +303,13 @@ to change the hostname. The API host is supported in two deployment modes:
 - **Standalone API deployment:** deploy the [`api` branch](https://github.com/m11galaxym581/TheBlazeCheckers/tree/api)
   as a separate API-only service and point `api.richxguyy.com` to it.
 
+Browser pages use the same origin automatically. PHP pages expose it as
+`window.WS_API_BASE_URL`, and the legacy single-page app uses the equivalent
+`WS_API_BASE_URL` constant. Credentialed cross-origin requests are limited to
+the project web, status, API, and Render hosts. Additional trusted origins can
+be added with the comma-separated `CORS_ALLOWED_ORIGINS` environment variable;
+do not use `*` in production.
+
 Examples:
 
 ```text
