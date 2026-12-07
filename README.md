@@ -1,13 +1,33 @@
-# The Blaze Checkers
+# The Blaze Checkers — WhatsApp Number Checker & Verification API
+
+[![The Blaze Checkers — WhatsApp Number Checker and Verification API](https://raw.githubusercontent.com/m11galaxym581/TheBlazeCheckers/main/assets/seo/theblaze-checkers-social.png)](https://richxguyy.com)
+
+[![Version](https://img.shields.io/badge/version-v2.0.0-10b981)](https://github.com/m11galaxym581/TheBlazeCheckers/releases)
+[![Node.js](https://img.shields.io/badge/node.js-20%2B-339933)](https://nodejs.org/)
+[![Docker](https://img.shields.io/badge/docker-ready-2496ed)](https://www.docker.com/)
+[![PostgreSQL](https://img.shields.io/badge/postgresql-supported-4169E1)](https://www.postgresql.org/)
+[![License](https://img.shields.io/badge/license-see%20COPYRIGHT-lightgrey)](COPYRIGHT.txt)
 
 **Version:** `v2.0.0`
 
 **Default branch:** `main`
 
-The complete multi-host project for `richxguyy.com`, `ws-checker.richxguyy.com`,
-and `status.richxguyy.com`. It includes the hub landing pages, the WhatsApp
-checking dashboard, the public status portal, shared infrastructure, and all
-backend services.
+**Live hub:** [richxguyy.com](https://richxguyy.com)
+
+**WhatsApp checker:** [ws-checker.richxguyy.com](https://ws-checker.richxguyy.com)
+
+**Service status:** [status.richxguyy.com](https://status.richxguyy.com)
+
+**The Blaze Checkers** is a self-hosted **WhatsApp number checker** and phone
+number verification platform. It combines a web dashboard, bulk WhatsApp
+checking, a REST API, private WhatsApp nodes, signed webhooks, proxy pooling,
+PostgreSQL persistence, and a public service-status portal in one deployable
+project.
+
+Use it to verify WhatsApp registration status, automate number checks through a
+secure API, manage isolated WhatsApp sessions, process saved lists, and monitor
+platform uptime. The repository includes the complete multi-host application plus
+standalone branches for each production subdomain.
 
 This is a **web-only application**. It does not include the Telegram bot or
 Telegram-specific commands.
@@ -43,6 +63,17 @@ own database or WhatsApp sessions.
 - Public status page, sampled component uptime, incident history, and RSS feed
 - PostgreSQL or file-backed persistence
 - Installable PWA shell without caching authenticated pages or API responses
+
+## Common use cases
+
+- Check whether a phone number is registered on WhatsApp
+- Verify WhatsApp numbers in bulk from saved lists or CSV/TXT uploads
+- Automate WhatsApp number verification with a REST API
+- Isolate WhatsApp nodes and sessions per user account
+- Route WhatsApp traffic through sticky residential proxies
+- Send signed webhook notifications to external systems
+- Monitor API, database, web, and WhatsApp-node availability
+- Deploy independent hub, checker, and status subdomains from one repository
 
 ---
 
@@ -522,6 +553,54 @@ Set `ENABLE_PROXY=true`, configure `PROXY_FILE` or `PROXY_URL`, reload the proxy
 pool from `/proxies`, and use a sticky proxy per WhatsApp node.
 
 ---
+
+## Frequently asked questions
+
+### Is The Blaze Checkers a WhatsApp number checker?
+
+Yes. It checks WhatsApp registration status for individual numbers and bulk
+lists, with optional business-profile, status, and profile-picture data when
+available.
+
+### Does the project include a WhatsApp verification API?
+
+Yes. The `/api/v1/check` and `/api/v1/batch-check` endpoints provide REST access
+with header-based API-key authentication. The batch endpoint accepts up to 100
+numbers per request.
+
+### Can each subdomain be deployed separately?
+
+Yes. The `ws-checker` branch is a standalone checker application, while the
+`status` branch is a standalone public status portal. The `main` branch contains
+the complete multi-host project.
+
+### Does the status portal need PostgreSQL or WhatsApp sessions?
+
+No. The status branch renders data from the WS Checker API and does not require
+its own database, WhatsApp node, or persistent disk.
+
+### Are API keys accepted in URL query strings?
+
+No. API keys must be sent in the `Authorization: Bearer` or `X-API-Key` header.
+Legacy query-string credentials are rejected before proxying and are omitted from
+logs.
+
+### Is this a Telegram bot?
+
+No. This repository is the web-only application. It does not include Telegram bot
+commands or Telegram-specific authentication flows.
+
+### What security controls are included?
+
+scrypt password hashing, HTTP-only sessions, CSRF protection, persisted session
+revocation, owner/admin authorization, secret-safe admin responses, SSRF-safe
+webhooks, header-only API keys, query-free logs, and production security headers.
+
+## Repository SEO and discoverability
+
+Repository metadata, GitHub topics, semantic README structure, branch documentation,
+and the social sharing banner are maintained for discoverability. The keyword and
+search-intent map is documented in [`docs/SEO.md`](docs/SEO.md).
 
 ## License
 
