@@ -32,7 +32,9 @@ const backupStore = require("./backup");
 const jobStore = require("./job_store");
 
 function startServer() {
-    const app = express(); 
+    const app = express();
+    const API_ONLY = process.env.API_ONLY === "true";
+    app.disable("x-powered-by");
     // Behind a reverse proxy (Render, Railway, nginx, Cloudflare) trust the first hop so
     // req.ip / rate-limits / login-lockouts see real client IPs, not the proxy's.
     if (process.env.TRUST_PROXY === "true" || config.isRailway || config.isRender) app.set("trust proxy", 1);
@@ -51,23 +53,42 @@ function startServer() {
         }
         next();
     });
-    app.get('/manifest.json', (req,res)=>res.sendFile(path.join(__dirname,'manifest.json')));
-    // Static app assets (logo, PWA icons, favicon) — whitelisted filenames only.
-    app.get('/assets/:file', (req, res) => {
-        const f = String(req.params.file||'');
-        if (!/^[a-z0-9._-]+\.(png|svg|ico|jpg|jpeg|webp)$/i.test(f)) return res.status(400).end();
-        res.type(path.extname(f).slice(1)).sendFile(path.join(__dirname, 'assets', f), (err) => {
-            if (err && !res.headersSent) res.status(404).end();
-        });
+    // Never accept credentials in URLs. This also protects direct Node deployments
+    // that do not sit behind the hardened Nginx configuration.
+    app.use((req, res, next) => {
+        if (["key", "token", "api_key"].some((name) => Object.prototype.hasOwnProperty.call(req.query, name))) {
+            return res.status(400).json({ ok: false, error: "Do not put API keys in URLs. Use Authorization: Bearer <key> or X-API-Key." });
+        }
+        next();
     });
-    app.get('/sw.js', (req,res)=>res.type('application/javascript').sendFile(path.join(__dirname,'sw.js')));
-    // Do NOT serve the project root. It may contain users.json, sessions, source files, etc.
-    // ── 🧩 Multi-Page Web: one HTML page per route, assembled from index.html ──
-    const mpa = require("./web_mpa");
-    app.get("/app.js", (req, res) => { res.type("application/javascript"); res.send(mpa.js); });
-    app.get("/app.css", (req, res) => { res.type("text/css"); res.send(mpa.css); });
-    for (const r of mpa.routeList()) app.get(r.path, (req, res) => res.send(mpa.page(r.tab, r.path)));
-    app.get("/share/:id", (req, res) => res.send(mpa.page(null, "/share")));
+    app.get("/healthz", (req, res) => res.json({ ok: true, service: "theblaze-checkers-api" }));
+
+    if (API_ONLY) {
+        app.get("/", (req, res) => res.json({
+            ok: true,
+            service: "The Blaze Checkers API",
+            docs: "https://ws-checker.richxguyy.com/docs",
+            status: "https://status.richxguyy.com",
+        }));
+    } else {
+        app.get('/manifest.json', (req,res)=>res.sendFile(path.join(__dirname,'manifest.json')));
+        // Static app assets (logo, PWA icons, favicon) — whitelisted filenames only.
+        app.get('/assets/:file', (req, res) => {
+            const f = String(req.params.file||'');
+            if (!/^[a-z0-9._-]+\.(png|svg|ico|jpg|jpeg|webp)$/i.test(f)) return res.status(400).end();
+            res.type(path.extname(f).slice(1)).sendFile(path.join(__dirname, 'assets', f), (err) => {
+                if (err && !res.headersSent) res.status(404).end();
+            });
+        });
+        app.get('/sw.js', (req,res)=>res.type('application/javascript').sendFile(path.join(__dirname,'sw.js')));
+        // Do NOT serve the project root. It may contain users.json, sessions, source files, etc.
+        // ── 🧩 Multi-Page Web: one HTML page per route, assembled from index.html ──
+        const mpa = require("./web_mpa");
+        app.get("/app.js", (req, res) => { res.type("application/javascript"); res.send(mpa.js); });
+        app.get("/app.css", (req, res) => { res.type("text/css"); res.send(mpa.css); });
+        for (const r of mpa.routeList()) app.get(r.path, (req, res) => res.send(mpa.page(r.tab, r.path)));
+        app.get("/share/:id", (req, res) => res.send(mpa.page(null, "/share")));
+    }
 
     // ── 🛡️ Lightweight API Rate Limiter ─────────────────────────────
     const rateBuckets = new Map();

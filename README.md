@@ -38,6 +38,7 @@ Telegram-specific commands.
 | --- | --- | --- |
 | `main` | Complete shared project and all host integrations | `richxguyy.com` |
 | `ws-checker` | Standalone WhatsApp checker application | `ws-checker.richxguyy.com` |
+| `api` | Standalone API-only service | `api.richxguyy.com` |
 | `status` | Standalone public status portal and API proxy | `status.richxguyy.com` |
 
 Each subdomain branch is self-contained and can be deployed independently. The
@@ -285,6 +286,32 @@ Legacy routes are consolidated automatically:
 
 ---
 
+## API subdomain
+
+All API endpoints are available through:
+
+```text
+https://api.richxguyy.com/api/*
+```
+
+The `/api` prefix is intentionally retained, so existing integrations only need
+to change the hostname. The API host is supported in two deployment modes:
+
+- **Same-service host alias:** add `api.richxguyy.com` as a custom domain on the
+  existing WS Checker service. The included Nginx API server block routes only
+  `/api/*` and `/healthz` to Node.
+- **Standalone API deployment:** deploy the [`api` branch](https://github.com/m11galaxym581/TheBlazeCheckers/tree/api)
+  as a separate API-only service and point `api.richxguyy.com` to it.
+
+Examples:
+
+```text
+https://api.richxguyy.com/api/v1/check
+https://api.richxguyy.com/api/v1/batch-check
+https://api.richxguyy.com/api/public-status
+https://api.richxguyy.com/healthz
+```
+
 ## REST API
 
 API credentials must be sent in a request header:
@@ -305,7 +332,7 @@ API keys in URL query strings are rejected. Do not append `key`, `token`, or
 ### Check one number
 
 ```bash
-curl "https://your-domain.com/api/v1/check?number=919999999999" \
+curl "https://api.richxguyy.com/api/v1/check?number=919999999999" \
   -H "Authorization: Bearer YOUR_API_KEY"
 ```
 
@@ -326,7 +353,7 @@ Example response:
 ### Batch check
 
 ```bash
-curl -X POST "https://your-domain.com/api/v1/batch-check" \
+curl -X POST "https://api.richxguyy.com/api/v1/batch-check" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -d '{"numbers":["919999999999","918888888888"]}'
@@ -341,7 +368,7 @@ and PHP.
 ### Public status API
 
 ```bash
-curl https://your-domain.com/api/public-status
+curl https://api.richxguyy.com/api/public-status
 ```
 
 The response includes:
@@ -511,7 +538,7 @@ node --check sw.js
 Production health check:
 
 ```bash
-curl --fail https://your-domain.com/api/public-status
+curl --fail https://api.richxguyy.com/api/public-status
 ```
 
 ---
