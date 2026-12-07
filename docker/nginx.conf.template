@@ -13,7 +13,7 @@ http {
     sendfile on;
     tcp_nopush on;
     keepalive_timeout 65;
-    client_max_body_size 1m;
+    client_max_body_size 15m;
 
     gzip on;
     gzip_types text/plain text/css application/javascript application/json image/svg+xml;
@@ -28,15 +28,15 @@ http {
         https "max-age=31536000; includeSubDomains";
     }
 
-    # Status requests may carry cache-busting parameters. Never log query strings
-    # or referrers, which can contain credentials or private identifiers.
+    # Never log query strings or referrers. Legacy clients may still send
+    # credentials there before the request is rejected.
     log_format safe_access '$remote_addr [$time_local] "$request_method $uri $server_protocol" '
                           '$status $body_bytes_sent $request_time "$http_user_agent"';
     access_log /dev/stdout safe_access;
 
     server {
         listen 0.0.0.0:__PORT__ default_server;
-        server_name _;
+        server_name api.richxguyy.com _;
         root /var/www/empty;
 
         if ($arg_key != "") { return 400; }
@@ -45,72 +45,15 @@ http {
 
         include /etc/nginx/security-headers.conf;
 
-        location = /manifest.json {
-            alias /app/manifest.json;
-            include /etc/nginx/security-headers.conf;
-            add_header Cache-Control "public, max-age=3600";
-        }
-
-        location = /sw.js {
-            alias /app/sw.js;
-            default_type application/javascript;
-            include /etc/nginx/security-headers.conf;
-            add_header Cache-Control "no-cache";
-        }
-
-        location = /favicon.ico {
-            alias /app/assets/favicon-64.png;
-            include /etc/nginx/security-headers.conf;
-            add_header Cache-Control "public, max-age=86400";
-        }
-
-        location /assets/ {
-            alias /app/assets/;
-            autoindex off;
-            expires 7d;
-            include /etc/nginx/security-headers.conf;
-            add_header Cache-Control "public, max-age=604800";
-        }
-
-        location /php-assets/ {
-            alias /app/php/assets/;
-            autoindex off;
-            expires 1d;
-            include /etc/nginx/security-headers.conf;
-            add_header Cache-Control "public, max-age=86400";
-        }
-
-        location /api/ {
+        location / {
             proxy_pass http://127.0.0.1:3001;
             proxy_http_version 1.1;
             proxy_set_header Host $http_host;
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
             proxy_set_header X-Forwarded-Proto $forwarded_proto;
-            proxy_read_timeout 30s;
-            proxy_send_timeout 30s;
-        }
-
-        location = /status.rss {
-            include /etc/nginx/fastcgi_params;
-            fastcgi_param SCRIPT_FILENAME /app/php/router.php;
-            fastcgi_param SCRIPT_NAME /router.php;
-            fastcgi_param HTTP_X_FORWARDED_PROTO $forwarded_proto;
-            include /etc/nginx/security-headers.conf;
-            add_header Cache-Control "public, max-age=60";
-            fastcgi_read_timeout 15s;
-            fastcgi_pass 127.0.0.1:9000;
-        }
-
-        location / {
-            include /etc/nginx/fastcgi_params;
-            fastcgi_param SCRIPT_FILENAME /app/php/router.php;
-            fastcgi_param SCRIPT_NAME /router.php;
-            fastcgi_param HTTP_X_FORWARDED_PROTO $forwarded_proto;
-            include /etc/nginx/security-headers.conf;
-            add_header Cache-Control "no-store, private" always;
-            fastcgi_read_timeout 30s;
-            fastcgi_pass 127.0.0.1:9000;
+            proxy_read_timeout 240s;
+            proxy_send_timeout 240s;
         }
     }
 }

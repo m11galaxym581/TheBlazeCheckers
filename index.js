@@ -3,9 +3,9 @@
 const http = require("http");
 const https = require("https");
 
-const upstream = new URL(process.env.WS_STATUS_UPSTREAM || "https://ws-checker.richxguyy.com");
+const upstream = new URL(process.env.WS_API_UPSTREAM || "https://ws-checker.richxguyy.com");
 if (!["http:", "https:"].includes(upstream.protocol)) {
-    throw new Error("WS_STATUS_UPSTREAM must use HTTP or HTTPS.");
+    throw new Error("WS_API_UPSTREAM must use HTTP or HTTPS.");
 }
 
 const port = Number(process.env.NODE_API_PORT || process.env.PORT || 3001);
@@ -26,16 +26,37 @@ function json(res, status, payload) {
 }
 
 const server = http.createServer((req, res) => {
-    const requestUrl = new URL(req.url, "http://status.local");
+    const requestUrl = new URL(req.url, "http://api.local");
+
     if (requestUrl.pathname === "/healthz") {
-        return json(res, 200, { ok: true, service: "theblaze-status" });
+        return json(res, 200, { ok: true, service: "theblaze-checkers-api" });
     }
-    if (!requestUrl.pathname.startsWith("/api/")) {
-        return json(res, 404, { ok: false, error: "Route not found." });
+
+    if (requestUrl.pathname === "/") {
+        return json(res, 200, {
+            ok: true,
+            service: "The Blaze Checkers API",
+            docs: "https://ws-checker.richxguyy.com/docs",
+            status: "https://status.richxguyy.com",
+            endpoints: "https://api.richxguyy.com/api/*",
+        });
+    }
+
+    if (requestUrl.pathname === "/docs") {
+        res.writeHead(302, { Location: "https://ws-checker.richxguyy.com/docs", "Cache-Control": "no-store" });
+        return res.end();
+    }
+
+    if (requestUrl.pathname !== "/api" && !requestUrl.pathname.startsWith("/api/")) {
+        return json(res, 404, { ok: false, error: "API route not found." });
+    }
+
+    if (["key", "token", "api_key"].some((name) => requestUrl.searchParams.has(name))) {
+        return json(res, 400, { ok: false, error: "Do not put API keys in URLs. Use Authorization: Bearer <key> or X-API-Key." });
     }
 
     const length = Number(req.headers["content-length"] || 0);
-    if (Number.isFinite(length) && length > 1024 * 1024) {
+    if (Number.isFinite(length) && length > 15 * 1024 * 1024) {
         return json(res, 413, { ok: false, error: "Request body is too large." });
     }
 
@@ -46,7 +67,7 @@ const server = http.createServer((req, res) => {
         }
     }
     headers.Host = upstream.host;
-    headers["X-Forwarded-Host"] = req.headers.host || "status.richxguyy.com";
+    headers["X-Forwarded-Host"] = req.headers.host || "api.richxguyy.com";
     headers["X-Forwarded-Proto"] = req.headers["x-forwarded-proto"] || "https";
     headers["X-Forwarded-For"] = req.headers["x-forwarded-for"] || req.socket.remoteAddress || "";
 
@@ -59,7 +80,7 @@ const server = http.createServer((req, res) => {
         method: req.method,
         path,
         headers,
-        timeout: 20000,
+        timeout: 30000,
     }, (proxyRes) => {
         const responseHeaders = {};
         for (const [name, value] of Object.entries(proxyRes.headers)) {
@@ -77,10 +98,10 @@ const server = http.createServer((req, res) => {
         proxyRes.pipe(res);
     });
 
-    proxyReq.on("timeout", () => proxyReq.destroy(new Error("Status upstream timed out.")));
+    proxyReq.on("timeout", () => proxyReq.destroy(new Error("API upstream timed out.")));
     proxyReq.on("error", () => {
         if (!res.headersSent) {
-            json(res, 502, { ok: false, error: "Status upstream is unavailable." });
+            json(res, 502, { ok: false, error: "API upstream is unavailable." });
         } else {
             res.destroy();
         }
@@ -90,6 +111,6 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(port, host, () => {
-    console.log(`The Blaze Checkers status proxy listening on ${host}:${port}`);
-    console.log(`Status upstream: ${upstream.origin}`);
+    console.log(`The Blaze Checkers API gateway listening on ${host}:${port}`);
+    console.log(`API upstream: ${upstream.origin}`);
 });

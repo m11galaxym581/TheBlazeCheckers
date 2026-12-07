@@ -1,8 +1,8 @@
 {
-  "name": "theblaze-checkers-status",
+  "name": "theblaze-checkers-api",
   "version": "2.0.0",
   "private": true,
-  "description": "Standalone status portal for status.richxguyy.com",
+  "description": "Standalone API gateway for api.richxguyy.com",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",

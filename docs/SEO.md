@@ -89,6 +89,7 @@ repeated phrases, or misleading claims.
 | --- | --- | --- |
 | `main` | Complete project overview | The Blaze Checkers — WhatsApp Number Checker & Verification API |
 | `ws-checker` | Standalone checker deployment | WS Checker — Standalone WhatsApp Number Checker |
+| `api` | Standalone API deployment | The Blaze Checkers — WhatsApp Verification API |
 | `status` | Public status and uptime | The Blaze Checkers — Public Service Status Portal |
 
 Each branch README should link back to the default branch and to the other

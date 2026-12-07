@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: theblaze-checkers-status
+    name: theblaze-checkers-api
     runtime: docker
     plan: free
     dockerfilePath: ./Dockerfile
@@ -9,5 +9,5 @@ services:
         value: production
       - key: TRUST_PROXY
         value: "true"
-      - key: WS_STATUS_UPSTREAM
+      - key: WS_API_UPSTREAM
         value: https://ws-checker.richxguyy.com
