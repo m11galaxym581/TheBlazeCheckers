@@ -1,14 +1,27 @@
-# The Blaze Checkers — Status Portal
+# The Blaze Checkers — Public Service Status & Uptime Portal
+
+[![The Blaze Checkers public service status and uptime portal](https://raw.githubusercontent.com/m11galaxym581/TheBlazeCheckers/status/assets/seo/theblaze-checkers-social.png)](https://status.richxguyy.com)
+
+[![Version](https://img.shields.io/badge/version-v2.0.0-10b981)](https://github.com/m11galaxym581/TheBlazeCheckers/releases)
+[![Node.js](https://img.shields.io/badge/node.js-20%2B-339933)](https://nodejs.org/)
+[![Docker](https://img.shields.io/badge/docker-ready-2496ed)](https://www.docker.com/)
+[![RSS](https://img.shields.io/badge/rss-f26522)](https://status.richxguyy.com/status.rss)
+[![License](https://img.shields.io/badge/license-see%20COPYRIGHT-lightgrey)](COPYRIGHT.txt)
 
 **Version:** `v2.0.0`
 
 **Branch:** `status`
 
-**Host:** `status.richxguyy.com`
+**Host:** [status.richxguyy.com](https://status.richxguyy.com)
 
-This branch is the standalone public status portal. It renders live platform
-health, sampled uptime, daily history, incident updates, and an RSS feed. It does
-not contain the WhatsApp checker engine or a database.
+This branch is the standalone **public service status portal** for The Blaze
+Checkers. It renders live platform health, sampled uptime, daily history,
+incident updates, and an RSS feed for the WhatsApp checker API, web application,
+database, and execution nodes.
+
+The status portal is a lightweight PHP and Node.js service. It does not contain
+the WhatsApp checker engine, user database, WhatsApp sessions, or persistent
+storage requirements.
 
 The portal reads live data from the WS Checker API:
 
@@ -145,6 +158,40 @@ curl --fail http://localhost:10000/api/public-status
 3. Keep `WS_STATUS_UPSTREAM` pointed at the WS Checker API.
 4. Verify `/`, `/status.rss`, and `/api/public-status`.
 5. Purge the CDN cache after deployment if old assets remain visible.
+
+## Frequently asked questions
+
+### What does this status portal monitor?
+
+The web application, verification API, database/persistence layer, and WhatsApp
+execution nodes used by The Blaze Checkers.
+
+### Does this branch need a database?
+
+No. It reads live status data from the WS Checker API and does not require
+PostgreSQL, WhatsApp sessions, or a persistent disk.
+
+### How often does the page refresh?
+
+The dashboard refreshes visible status data every 15 seconds and also supports a
+manual refresh. Uptime observations are sampled and stored by the WS Checker
+backend.
+
+### Is an RSS feed available?
+
+Yes. The feed is available at `https://status.richxguyy.com/status.rss`.
+
+### Can the status portal change the upstream API destination?
+
+No. The upstream is fixed by `WS_STATUS_UPSTREAM`. Request parameters cannot
+select an arbitrary proxy destination.
+
+## Repository SEO and discoverability
+
+The keyword and search-intent map for this branch is documented in
+[`docs/SEO.md`](docs/SEO.md). For the complete WhatsApp checker project, see the
+[`main` branch](https://github.com/m11galaxym581/TheBlazeCheckers/tree/main) or the
+standalone [`ws-checker` branch](https://github.com/m11galaxym581/TheBlazeCheckers/tree/ws-checker).
 
 ## License
 
