@@ -163,8 +163,8 @@ do not use `*` in production.
 Examples:
 
 ```text
-https://api.richxguyy.com/api/v1/check
-https://api.richxguyy.com/api/v1/batch-check
+https://api.richxguyy.com/api/ws/v1/check
+https://api.richxguyy.com/api/ws/v1/batch-check
 https://api.richxguyy.com/api/public-status
 https://api.richxguyy.com/healthz
 ```
@@ -186,14 +186,14 @@ X-API-Key: YOUR_API_KEY
 Single check:
 
 ```bash
-curl "https://api.richxguyy.com/api/v1/check?number=919999999999" \
+curl "https://api.richxguyy.com/api/ws/v1/check?number=919999999999" \
   -H "Authorization: Bearer YOUR_API_KEY"
 ```
 
 Batch check:
 
 ```bash
-curl -X POST "https://api.richxguyy.com/api/v1/batch-check" \
+curl -X POST "https://api.richxguyy.com/api/ws/v1/batch-check" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -d '{"numbers":["919999999999","918888888888"]}'
@@ -280,7 +280,7 @@ the `main` and `status` branches.
 
 ### Does the WhatsApp API require a PRO/VIP plan?
 
-Yes. The `/api/v1/check` and `/api/v1/batch-check` endpoints require an active
+Yes. The `/api/ws/v1/check` and `/api/ws/v1/batch-check` endpoints require an active
 PRO/VIP subscription and at least one connected WhatsApp node.
 
 ### How are API keys authenticated?
