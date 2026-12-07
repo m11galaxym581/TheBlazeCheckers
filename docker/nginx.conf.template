@@ -13,7 +13,7 @@ http {
     sendfile on;
     tcp_nopush on;
     keepalive_timeout 65;
-    client_max_body_size 16m;
+    client_max_body_size 1m;
 
     gzip on;
     gzip_types text/plain text/css application/javascript application/json image/svg+xml;
@@ -28,8 +28,8 @@ http {
         https "max-age=31536000; includeSubDomains";
     }
 
-    # Never log query strings or Referer values: legacy API clients may still
-    # send credentials there before the application rejects the request.
+    # Status requests may carry cache-busting parameters. Never log query strings
+    # or referrers, which can contain credentials or private identifiers.
     log_format safe_access '$remote_addr [$time_local] "$request_method $uri $server_protocol" '
                           '$status $body_bytes_sent $request_time "$http_user_agent"';
     access_log /dev/stdout safe_access;
@@ -39,8 +39,6 @@ http {
         server_name _;
         root /var/www/empty;
 
-        # Reject legacy secret-bearing query parameters before routing. This
-        # also prevents upstream error logs from ever recording those values.
         if ($arg_key != "") { return 400; }
         if ($arg_token != "") { return 400; }
         if ($arg_api_key != "") { return 400; }
@@ -82,18 +80,6 @@ http {
             add_header Cache-Control "public, max-age=86400";
         }
 
-        # Exact /api hits PHP profile/API page; /api/* proxies to Node backend
-        location = /api {
-            include /etc/nginx/fastcgi_params;
-            fastcgi_param SCRIPT_FILENAME /app/php/router.php;
-            fastcgi_param SCRIPT_NAME /router.php;
-            fastcgi_param HTTP_X_FORWARDED_PROTO $forwarded_proto;
-            include /etc/nginx/security-headers.conf;
-            add_header Cache-Control "no-store, private" always;
-            fastcgi_read_timeout 60s;
-            fastcgi_pass 127.0.0.1:9000;
-        }
-
         location /api/ {
             proxy_pass http://127.0.0.1:3001;
             proxy_http_version 1.1;
@@ -101,8 +87,8 @@ http {
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
             proxy_set_header X-Forwarded-Proto $forwarded_proto;
-            proxy_read_timeout 240s;
-            proxy_send_timeout 240s;
+            proxy_read_timeout 30s;
+            proxy_send_timeout 30s;
         }
 
         location = /status.rss {
@@ -116,7 +102,6 @@ http {
             fastcgi_pass 127.0.0.1:9000;
         }
 
-        # Full PHP 8.2 MPA Front Controller
         location / {
             include /etc/nginx/fastcgi_params;
             fastcgi_param SCRIPT_FILENAME /app/php/router.php;
@@ -124,7 +109,7 @@ http {
             fastcgi_param HTTP_X_FORWARDED_PROTO $forwarded_proto;
             include /etc/nginx/security-headers.conf;
             add_header Cache-Control "no-store, private" always;
-            fastcgi_read_timeout 60s;
+            fastcgi_read_timeout 30s;
             fastcgi_pass 127.0.0.1:9000;
         }
     }

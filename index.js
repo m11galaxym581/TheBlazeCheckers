@@ -1,118 +1,95 @@
-// ============================================================
-//   WS CHECKER v6 | index.js (WebOnly)
-//   Main Entry Point — Standalone Web Server & WhatsApp Engine
-// ============================================================
-
 "use strict";
 
-require("events").EventEmitter.defaultMaxListeners = 100;
+const http = require("http");
+const https = require("https");
 
-const fs = require("fs");
-
-const config = require("./config");
-const { initDB, syncDB, ensureOwnerAccount } = require("./database");
-const { loadSavedSessions, closeAllSockets } = require("./whatsapp");
-const { startServer } = require("./web_server");
-const state = require("./state");
-
-// ── 🚀 Boot Banner ────────────────────────────────────────────
-console.log(`
-██████╗ ██╗      █████╗ ███████╗███████╗    ███╗   ██╗██╗  ██╗████████╗
-██╔══██╗██║     ██╔══██╗╚══███╔╝██╔════╝    ████╗  ██║╚██╗██╔╝╚══██╔══╝
-██████╔╝██║     ███████║  ███╔╝ █████╗      ██╔██╗ ██║ ╚███╔╝    ██║   
-██╔══██╗██║     ██╔══██║ ███╔╝  ██╔══╝      ██║╚██╗██║ ██╔██╗    ██║   
-██████╔╝███████╗██║  ██║███████╗███████╗    ██║ ╚████║██╔╝ ██╗   ██║   
-╚═════╝ ╚══════╝╚═╝  ╚═╝╚══════╝╚══════╝    ╚═╝  ╚═══╝╚═╝  ╚═╝   ╚═╝   
-
-      🔥 WS CHECKER v2.0.0 (WebOnly) — READY
-      URL: ${config.DASHBOARD_URL} | Port: ${config.PORT}
-`);
-
-// ── 🛡️ PROCESS GUARDS ────────────────────────────────────────
-process.on("uncaughtException", (err) => {
-    console.error("💥 [Process Shield] Blocked Fatal Exception:", err.message);
-});
-
-process.on("unhandledRejection", (reason) => {
-    console.error("💥 [Process Shield] Blocked Unhandled Rejection:", reason);
-});
-
-// ── 🧠 RAM WATCHDOG ──────────────────────────────────────────
-setInterval(() => {
-    const memUsage = process.memoryUsage().heapUsed / 1024 / 1024;
-    if (memUsage > 500) {
-        console.warn(`⚠️ [Watchdog] High RAM Usage detected: ${memUsage.toFixed(1)} MB. Initiating cleanup...`);
-        state.processingUsers.clear();
-        if (global.gc) {
-            try { global.gc(); console.log("🧹 [Watchdog] V8 Garbage Collection complete."); } catch (_) {}
-        }
-    }
-}, 15 * 60 * 1000);
-
-// ── 🚀 MAIN BOOT SEQUENCE ────────────────────────────────────
-async function main() {
-    const backend = await initDB();
-    console.log(`🗄️  [DB] Storage backend: ${backend}`);
-
-    if (backend === "postgres") {
-        try { await require("./pg_state").bootRestore(); }
-        catch (err) { console.error("❌ [PG] Boot restore failed:", err.message); }
-    }
-
-    const ownerInfo = ensureOwnerAccount({
-        ownerId: config.OWNER_ID,
-        username: config.ADMIN_USERNAME,
-        password: config.ADMIN_PASSWORD,
-        name: "Owner",
-    });
-    if (ownerInfo.generatedPassword) {
-        throw new Error("Owner bootstrap requires ADMIN_PASSWORD (at least 8 characters). Set it in the deployment environment; generated credentials are never written to logs.");
-    } else {
-        console.log(`🔑 [Auth] Owner account ready — Username: ${ownerInfo.username} (ID: ${ownerInfo.ownerId})`);
-    }
-
-    // Start Web Server
-    startServer();
-
-    // Restore WhatsApp Sessions
-    try {
-        console.log("⏳ [WhatsApp] Restoring saved nodes...");
-        await loadSavedSessions();
-    } catch (err) {
-        console.error("❌ [WhatsApp] Node restore failed:", err.message);
-    }
-
-    // Graceful Shutdown
-    async function shutdown(signal) {
-        console.log(`\n🛑 [${signal}] Initiating WS CHECKER shutdown sequence...`);
-        setTimeout(() => { console.log("⚡ [Shutdown] Failsafe — forcing exit."); process.exit(0); }, 8000).unref();
-
-        try {
-            closeAllSockets();
-            const dbPath = config.dataPath(config.DB_FILE);
-            if (fs.existsSync(dbPath)) {
-                fs.copyFileSync(dbPath, dbPath + ".bak_shutdown");
-                console.log("✅ [Shutdown] Final DB Backup created (.bak_shutdown).");
-            }
-            await syncDB();
-            console.log("✅ [Shutdown] Database writes flushed.");
-            await require("./pg_state").flushAll();
-            console.log("✅ [Shutdown] WhatsApp session state flushed to Postgres.");
-        } catch (err) {
-            console.error("❌ [Shutdown] Error during shutdown:", err.message);
-        }
-
-        console.log("⚡ [Shutdown] Goodbye.");
-        process.exit(0);
-    }
-
-    process.on("SIGINT", () => shutdown("SIGINT"));
-    process.on("SIGTERM", () => shutdown("SIGTERM"));
-
-    console.log("✅ [Core] All modules online. WS CHECKER v2.0.0 (WebOnly) is ready.");
+const upstream = new URL(process.env.WS_STATUS_UPSTREAM || "https://ws-checker.richxguyy.com");
+if (!["http:", "https:"].includes(upstream.protocol)) {
+    throw new Error("WS_STATUS_UPSTREAM must use HTTP or HTTPS.");
 }
 
-main().catch(err => {
-    console.error("❌ [Core] Fatal boot error:", err);
-    process.exit(1);
+const port = Number(process.env.NODE_API_PORT || process.env.PORT || 3001);
+const host = process.env.NODE_API_HOST || "127.0.0.1";
+const hopByHop = new Set([
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length",
+]);
+
+function json(res, status, payload) {
+    const body = Buffer.from(JSON.stringify(payload));
+    res.writeHead(status, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": body.length,
+        "Cache-Control": "no-store",
+    });
+    res.end(body);
+}
+
+const server = http.createServer((req, res) => {
+    const requestUrl = new URL(req.url, "http://status.local");
+    if (requestUrl.pathname === "/healthz") {
+        return json(res, 200, { ok: true, service: "theblaze-status" });
+    }
+    if (!requestUrl.pathname.startsWith("/api/")) {
+        return json(res, 404, { ok: false, error: "Route not found." });
+    }
+
+    const length = Number(req.headers["content-length"] || 0);
+    if (Number.isFinite(length) && length > 1024 * 1024) {
+        return json(res, 413, { ok: false, error: "Request body is too large." });
+    }
+
+    const headers = {};
+    for (const [name, value] of Object.entries(req.headers)) {
+        if (!hopByHop.has(name.toLowerCase()) && value !== undefined) {
+            headers[name] = value;
+        }
+    }
+    headers.Host = upstream.host;
+    headers["X-Forwarded-Host"] = req.headers.host || "status.richxguyy.com";
+    headers["X-Forwarded-Proto"] = req.headers["x-forwarded-proto"] || "https";
+    headers["X-Forwarded-For"] = req.headers["x-forwarded-for"] || req.socket.remoteAddress || "";
+
+    const path = upstream.pathname.replace(/\/$/, "") + requestUrl.pathname + requestUrl.search;
+    const transport = upstream.protocol === "https:" ? https : http;
+    const proxyReq = transport.request({
+        protocol: upstream.protocol,
+        hostname: upstream.hostname,
+        port: upstream.port || (upstream.protocol === "https:" ? 443 : 80),
+        method: req.method,
+        path,
+        headers,
+        timeout: 20000,
+    }, (proxyRes) => {
+        const responseHeaders = {};
+        for (const [name, value] of Object.entries(proxyRes.headers)) {
+            if (!hopByHop.has(name.toLowerCase()) && value !== undefined) {
+                responseHeaders[name] = value;
+            }
+        }
+        responseHeaders["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0";
+        responseHeaders.Pragma = "no-cache";
+        res.writeHead(proxyRes.statusCode || 502, responseHeaders);
+        if (req.method === "HEAD") {
+            proxyRes.resume();
+            return res.end();
+        }
+        proxyRes.pipe(res);
+    });
+
+    proxyReq.on("timeout", () => proxyReq.destroy(new Error("Status upstream timed out.")));
+    proxyReq.on("error", () => {
+        if (!res.headersSent) {
+            json(res, 502, { ok: false, error: "Status upstream is unavailable." });
+        } else {
+            res.destroy();
+        }
+    });
+    req.on("aborted", () => proxyReq.destroy());
+    req.pipe(proxyReq);
+});
+
+server.listen(port, host, () => {
+    console.log(`The Blaze Checkers status proxy listening on ${host}:${port}`);
+    console.log(`Status upstream: ${upstream.origin}`);
 });

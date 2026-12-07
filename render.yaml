@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: wschecker-web
+    name: theblaze-checkers-status
     runtime: docker
     plan: free
     dockerfilePath: ./Dockerfile
@@ -9,9 +9,5 @@ services:
         value: production
       - key: TRUST_PROXY
         value: "true"
-      - key: ADMIN_USERNAME
-        value: admin
-      - key: ADMIN_PASSWORD
-        generateValue: true
-      - key: WEB_SECRET
-        generateValue: true
+      - key: WS_STATUS_UPSTREAM
+        value: https://ws-checker.richxguyy.com

@@ -20,27 +20,29 @@ function current_host(): string
     return (string)(preg_replace('/:\d+$/', '', $h) ?? '');
 }
 
+function current_origin(): string
+{
+    return (request_is_https() ? 'https' : 'http') . '://' . current_host();
+}
+
+// This branch is deployed only as the standalone status portal.
 function is_hub_host(): bool
 {
-    return in_array(current_host(), ['richxguyy.com', 'www.richxguyy.com'], true);
+    return false;
 }
 
 function is_status_host(): bool
 {
-    return current_host() === 'status.richxguyy.com';
+    return true;
 }
 
 function status_origin(): string
 {
-    return 'https://status.richxguyy.com';
+    return current_origin();
 }
 
 function ws_checker_origin(): string
 {
-    $h = current_host();
-    if ($h === 'ws-checker.richxguyy.com' || $h === 'theblaze-checkers-hub.onrender.com' || $h === 'wschecker-web.onrender.com' || str_contains($h, 'localhost') || str_contains($h, '127.0.0.1')) {
-        return (request_is_https() ? 'https' : 'http') . '://' . $h;
-    }
     return 'https://ws-checker.richxguyy.com';
 }
 

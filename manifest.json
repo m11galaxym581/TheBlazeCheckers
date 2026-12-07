@@ -1,6 +1,6 @@
 {
-  "name": "The Blaze Checkers Hub",
-  "short_name": "The Blaze",
+  "name": "The Blaze Checkers Status",
+  "short_name": "Status",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0b0e13",

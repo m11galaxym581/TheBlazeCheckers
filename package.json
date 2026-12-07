@@ -1,22 +1,12 @@
 {
-  "name": "blaze-nxt-pro",
+  "name": "theblaze-checkers-status",
   "version": "2.0.0",
-  "description": "WS CHECKER v2 (WebOnly) \u2014 WhatsApp number checker web dashboard, proxies and admin tools",
+  "private": true,
+  "description": "Standalone status portal for status.richxguyy.com",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node tests/pg_store.test.js && node tests/remediation.test.js && node tests/critical_findings.test.js"
-  },
-  "dependencies": {
-    "@whiskeysockets/baileys": "^7.1.0",
-    "axios": "^1.9.0",
-    "cors": "^2.8.5",
-    "express": "^5.1.0",
-    "https-proxy-agent": "^7.0.6",
-    "pg": "^8.23.0",
-    "pino": "^9.7.0",
-    "pino-pretty": "^13.0.0",
-    "socks-proxy-agent": "^8.0.5"
+    "test": "node --check index.js"
   },
   "engines": {
     "node": ">=20.0.0"
