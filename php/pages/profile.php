@@ -59,7 +59,7 @@ if (is_post()) {
 
     if ($action === 'save_webhook') {
         $webhook = trim((string)($_POST['webhook'] ?? ''));
-        $r = api_request('POST', '/api/user/set-webhook', ['webhook' => $webhook], false, 6);
+        $r = api_request('POST', '/api/user/set-webhook', ['webhook' => $webhook], false, 12);
         set_flash($r['ok'] ? 'Webhook URL saved.' : (string)($r['error'] ?: 'Invalid webhook URL.'), $r['ok'] ? 'success' : 'error');
         redirect('/profile#webhooks');
     }
@@ -73,8 +73,8 @@ if (is_post()) {
     if ($action === 'change_password') {
         $cur = (string)($_POST['currentPassword'] ?? '');
         $new = (string)($_POST['newPassword'] ?? '');
-        if (strlen($new) < 6) {
-            set_flash('New password must be at least 6 characters.', 'error');
+        if (strlen($new) < 8) {
+            set_flash('New password must be at least 8 characters.', 'error');
             redirect('/profile#security');
         }
         $r = api_request('POST', '/api/user/change-password', ['currentPassword' => $cur, 'newPassword' => $new], false, 8);
@@ -99,6 +99,8 @@ $whLogs = $whLogsRes['data']['logs'] ?? [];
 $devices = $sessRes['data']['sessions'] ?? [];
 $apiKey = (string)($user['apiKey'] ?? '');
 $webhookUrl = (string)($user['webhookUrl'] ?? '');
+$webhookSecretRes = api_request('GET', '/api/user/webhook-secret', null, false, 4);
+$webhookSecret = (string)($webhookSecretRes['data']['webhookSecret'] ?? '');
 
 render_app_start('Account & API', $activeRoute ?? '/profile', $ctx);
 ?>
@@ -243,6 +245,15 @@ render_app_start('Account & API', $activeRoute ?? '/profile', $ctx);
     <input type="hidden" name="action" value="save_webhook">
     <input type="url" name="webhook" class="input mono" value="<?= e($webhookUrl) ?>" placeholder="https://your-server.com/webhooks/wschecker" style="flex: 1; min-width: 240px;" required>
     <button type="submit" class="btn btn-primary btn-sm">Save Webhook URL</button>
+    <?php if ($webhookSecret !== ''): ?>
+      <div class="alert alert-info" style="margin-top: 10px; margin-bottom: 0;">
+        <div><strong>Signing secret</strong> — verify <span class="mono">X-Blaze-Signature</span> as HMAC-SHA256 over <span class="mono">timestamp + "." + rawBody</span>.</div>
+        <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
+          <code class="mono small"><?= e($webhookSecret) ?></code>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="copyText(<?= e(json_encode($webhookSecret)) ?>, 'Signing secret copied')">Copy</button>
+        </div>
+      </div>
+    <?php endif; ?>
   </form>
 
   <?php if (!empty($whLogs)): ?>
@@ -292,8 +303,8 @@ render_app_start('Account & API', $activeRoute ?? '/profile', $ctx);
         <input class="input" id="cur-pass" name="currentPassword" type="password" autocomplete="current-password" required>
       </div>
       <div class="form-group">
-        <label class="form-label" for="new-pass">New Password (min 6 characters)</label>
-        <input class="input" id="new-pass" name="newPassword" type="password" autocomplete="new-password" required>
+        <label class="form-label" for="new-pass">New Password (min 8 characters)</label>
+        <input class="input" id="new-pass" name="newPassword" type="password" autocomplete="new-password" minlength="8" required>
       </div>
       <button type="submit" class="btn btn-primary btn-block">Update Password</button>
     </form>

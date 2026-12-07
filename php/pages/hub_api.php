@@ -44,7 +44,8 @@ render_hub_start('Developer API Hub', $ctx, '/api-hub');
       </div>
       <span class="badge badge-success">GET</span>
     </div>
-    <pre class="code-block">GET <?= e($wsUrl) ?>/api/v1/check?key=BLAZE-YOUR_KEY&amp;number=919876543210
+    <pre class="code-block">GET <?= e($wsUrl) ?>/api/v1/check?number=919876543210
+Authorization: Bearer BLAZE-YOUR_KEY
 
 # Response 200 OK
 {
@@ -68,9 +69,9 @@ render_hub_start('Developer API Hub', $ctx, '/api-hub');
     </div>
     <pre class="code-block">POST <?= e($wsUrl) ?>/api/v1/batch-check
 Content-Type: application/json
+Authorization: Bearer BLAZE-YOUR_KEY
 
 {
-  "key": "BLAZE-YOUR_KEY",
   "numbers": ["919876543210", "14155550199"]
 }
 

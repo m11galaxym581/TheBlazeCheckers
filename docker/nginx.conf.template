@@ -23,30 +23,46 @@ http {
         ""      $scheme;
     }
 
-    access_log /dev/stdout;
+    map $forwarded_proto $hsts_header {
+        default "";
+        https "max-age=31536000; includeSubDomains";
+    }
+
+    # Never log query strings or Referer values: legacy API clients may still
+    # send credentials there before the application rejects the request.
+    log_format safe_access '$remote_addr [$time_local] "$request_method $uri $server_protocol" '
+                          '$status $body_bytes_sent $request_time "$http_user_agent"';
+    access_log /dev/stdout safe_access;
 
     server {
         listen 0.0.0.0:__PORT__ default_server;
         server_name _;
         root /var/www/empty;
 
-        add_header X-Content-Type-Options "nosniff" always;
-        add_header X-Frame-Options "SAMEORIGIN" always;
-        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        # Reject legacy secret-bearing query parameters before routing. This
+        # also prevents upstream error logs from ever recording those values.
+        if ($arg_key != "") { return 400; }
+        if ($arg_token != "") { return 400; }
+        if ($arg_api_key != "") { return 400; }
+
+        include /etc/nginx/security-headers.conf;
 
         location = /manifest.json {
             alias /app/manifest.json;
+            include /etc/nginx/security-headers.conf;
             add_header Cache-Control "public, max-age=3600";
         }
 
         location = /sw.js {
             alias /app/sw.js;
             default_type application/javascript;
+            include /etc/nginx/security-headers.conf;
             add_header Cache-Control "no-cache";
         }
 
         location = /favicon.ico {
             alias /app/assets/favicon-64.png;
+            include /etc/nginx/security-headers.conf;
             add_header Cache-Control "public, max-age=86400";
         }
 
@@ -54,6 +70,7 @@ http {
             alias /app/assets/;
             autoindex off;
             expires 7d;
+            include /etc/nginx/security-headers.conf;
             add_header Cache-Control "public, max-age=604800";
         }
 
@@ -61,6 +78,7 @@ http {
             alias /app/php/assets/;
             autoindex off;
             expires 1d;
+            include /etc/nginx/security-headers.conf;
             add_header Cache-Control "public, max-age=86400";
         }
 
@@ -70,6 +88,8 @@ http {
             fastcgi_param SCRIPT_FILENAME /app/php/router.php;
             fastcgi_param SCRIPT_NAME /router.php;
             fastcgi_param HTTP_X_FORWARDED_PROTO $forwarded_proto;
+            include /etc/nginx/security-headers.conf;
+            add_header Cache-Control "no-store, private" always;
             fastcgi_read_timeout 60s;
             fastcgi_pass 127.0.0.1:9000;
         }
@@ -81,8 +101,19 @@ http {
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
             proxy_set_header X-Forwarded-Proto $forwarded_proto;
-            proxy_read_timeout 120s;
-            proxy_send_timeout 120s;
+            proxy_read_timeout 240s;
+            proxy_send_timeout 240s;
+        }
+
+        location = /status.rss {
+            include /etc/nginx/fastcgi_params;
+            fastcgi_param SCRIPT_FILENAME /app/php/router.php;
+            fastcgi_param SCRIPT_NAME /router.php;
+            fastcgi_param HTTP_X_FORWARDED_PROTO $forwarded_proto;
+            include /etc/nginx/security-headers.conf;
+            add_header Cache-Control "public, max-age=60";
+            fastcgi_read_timeout 15s;
+            fastcgi_pass 127.0.0.1:9000;
         }
 
         # Full PHP 8.2 MPA Front Controller
@@ -91,6 +122,8 @@ http {
             fastcgi_param SCRIPT_FILENAME /app/php/router.php;
             fastcgi_param SCRIPT_NAME /router.php;
             fastcgi_param HTTP_X_FORWARDED_PROTO $forwarded_proto;
+            include /etc/nginx/security-headers.conf;
+            add_header Cache-Control "no-store, private" always;
             fastcgi_read_timeout 60s;
             fastcgi_pass 127.0.0.1:9000;
         }

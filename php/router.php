@@ -30,6 +30,11 @@ if (isset($redirects[$path])) {
     redirect($redirects[$path], 301);
 }
 
+if ($path === '/status.rss') {
+    require __DIR__ . '/pages/status_rss.php';
+    exit;
+}
+
 if ($path === '/status') {
     $qs = !empty($_SERVER['QUERY_STRING']) ? ('?' . $_SERVER['QUERY_STRING']) : '';
     if (is_status_host()) {

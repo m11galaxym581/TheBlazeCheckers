@@ -66,8 +66,7 @@ async function main() {
         name: "Owner",
     });
     if (ownerInfo.generatedPassword) {
-        console.log(`🔑 [Auth] Owner account initialized — Username: ${ownerInfo.username} | Password: ${ownerInfo.generatedPassword}`);
-        console.log("   (Set ADMIN_USERNAME / ADMIN_PASSWORD env vars to customize, or change password in Settings.)");
+        throw new Error("Owner bootstrap requires ADMIN_PASSWORD (at least 8 characters). Set it in the deployment environment; generated credentials are never written to logs.");
     } else {
         console.log(`🔑 [Auth] Owner account ready — Username: ${ownerInfo.username} (ID: ${ownerInfo.ownerId})`);
     }

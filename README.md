@@ -367,7 +367,8 @@ Recommended:
 Single check:
 
 ```bash
-curl "https://your-domain.com/api/v1/check?key=API_KEY&number=919999999999"
+curl "https://your-domain.com/api/v1/check?number=919999999999" \
+  -H "Authorization: Bearer API_KEY"
 ```
 
 Batch check:
@@ -375,7 +376,8 @@ Batch check:
 ```bash
 curl -X POST "https://your-domain.com/api/v1/batch-check" \
   -H "Content-Type: application/json" \
-  -d '{"key":"API_KEY","numbers":["919999999999","918888888888"]}'
+  -H "Authorization: Bearer API_KEY" \
+  -d '{"numbers":["919999999999","918888888888"]}'
 ```
 
 ---

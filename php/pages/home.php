@@ -5,6 +5,7 @@ check_maintenance_gate();
 $ctx = app_context();
 $pub = $ctx['publicStatus'];
 $maint = !empty($pub['maintenance']);
+$statusSummary = public_status_summary($pub);
 $auth = $ctx['auth'];
 
 render_public_start('WhatsApp Verification Suite', $ctx, '/');
@@ -12,8 +13,8 @@ render_public_start('WhatsApp Verification Suite', $ctx, '/');
 <section class="hero-split">
   <div>
     <div class="hero-eyebrow">
-      <span class="status-dot <?= $maint ? 'warn' : 'online' ?>"></span>
-      <?= $maint ? 'Scheduled Maintenance' : 'Service Operational' ?>
+      <span class="status-dot <?= e($statusSummary['class']) ?>"></span>
+      <?= e($statusSummary['label']) ?>
     </div>
     <h1 class="hero-h1">Verify WhatsApp numbers cleanly, inside your own isolated workspace.</h1>
     <p class="hero-lead">

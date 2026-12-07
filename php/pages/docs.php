@@ -26,16 +26,22 @@ render_app_start('API Documentation', '/docs', $ctx);
   <div class="grid-2">
     <div>
       <div class="form-label" style="margin-bottom: 6px;">Request Examples</div>
-      <pre class="code-block" id="docs-code">curl "<?= e($origin) ?>/api/v1/check?key=<?= e($apiKey) ?>&amp;number=919999999999"
+      <pre class="code-block" id="docs-code">curl "<?= e($origin) ?>/api/v1/check?number=919999999999" \
+  -H "Authorization: Bearer <?= e($apiKey) ?>"
 
 # Node.js
-fetch("<?= e($origin) ?>/api/v1/check?key=<?= e($apiKey) ?>&amp;number=919999999999")
+fetch("<?= e($origin) ?>/api/v1/check?number=919999999999", {
+  headers: { "Authorization": "Bearer <?= e($apiKey) ?>" }
+})
 
 # Python
-requests.get("<?= e($origin) ?>/api/v1/check", params={"key": "<?= e($apiKey) ?>", "number": "919999999999"})
+requests.get("<?= e($origin) ?>/api/v1/check",
+  params={"number": "919999999999"},
+  headers={"Authorization": "Bearer <?= e($apiKey) ?>"})
 
 # PHP
-file_get_contents("<?= e($origin) ?>/api/v1/check?key=<?= e($apiKey) ?>&amp;number=919999999999")</pre>
+file_get_contents("<?= e($origin) ?>/api/v1/check?number=919999999999", false,
+  stream_context_create(["http" => ["header" => "Authorization: Bearer <?= e($apiKey) ?>"]]))</pre>
     </div>
     <div>
       <div class="form-label" style="margin-bottom: 6px;">Live Response</div>
@@ -53,9 +59,9 @@ file_get_contents("<?= e($origin) ?>/api/v1/check?key=<?= e($apiKey) ?>&amp;numb
   </div>
   <pre class="code-block">POST <?= e($origin) ?>/api/v1/batch-check
 Content-Type: application/json
+Authorization: Bearer <?= e($apiKey) ?>
 
 {
-  "key": "<?= e($apiKey) ?>",
   "numbers": ["919876543210", "14155550199"]
 }</pre>
 </div>
@@ -65,16 +71,16 @@ async function runApiTry() {
   const key = (document.getElementById('docs-key')?.value || '').trim();
   const num = (document.getElementById('docs-number')?.value || '').trim();
   if (!key || !num) return window.toast('Enter both API Key and Phone Number', 'error');
-  const url = '/api/v1/check?key=' + encodeURIComponent(key) + '&number=' + encodeURIComponent(num);
+  const url = '/api/v1/check?number=' + encodeURIComponent(num);
   const full = location.origin + url;
   const codeBox = document.getElementById('docs-code');
   const respBox = document.getElementById('docs-response');
   if (codeBox) {
-    codeBox.textContent = 'curl "' + full + '"\n\n# Node.js\nfetch("' + full + '")\n\n# Python\nrequests.get("' + location.origin + '/api/v1/check", params={"key": "' + key + '", "number": "' + num + '"})\n\n# PHP\nfile_get_contents("' + full + '")';
+    codeBox.textContent = 'curl "' + full + '" -H "Authorization: Bearer ' + key + '"\n\n# Node.js\nfetch("' + full + '", { headers: { "Authorization": "Bearer ' + key + '" } })\n\n# Python\nrequests.get("' + location.origin + '/api/v1/check", params={"number": "' + num + '"}, headers={"Authorization": "Bearer ' + key + '"})';
   }
   if (respBox) respBox.textContent = 'Requesting...';
   try {
-    const r = await fetch(url);
+    const r = await fetch(url, { headers: { Authorization: 'Bearer ' + key } });
     const d = await r.json();
     if (respBox) respBox.textContent = JSON.stringify(d, null, 2);
   } catch (e) {

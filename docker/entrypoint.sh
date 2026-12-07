@@ -8,6 +8,7 @@ export NODE_API_URL="http://127.0.0.1:${NODE_API_PORT}"
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=256}"
 
 sed "s/__PORT__/${LISTEN_PORT}/g" /app/docker/nginx.conf.template > /etc/nginx/nginx.conf
+cp /app/docker/security-headers.conf /etc/nginx/security-headers.conf
 
 NODE_API_HOST="${NODE_API_HOST}" PORT="${NODE_API_PORT}" node /app/index.js &
 NODE_PID=$!

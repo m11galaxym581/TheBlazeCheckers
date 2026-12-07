@@ -11,6 +11,9 @@ $errorMsg = '';
 $nameVal = '';
 $usernameVal = '';
 $emailVal = '';
+$challengeRes = api_request('GET', '/api/human-challenge', null, false, 4);
+$challenge = is_array($challengeRes['data']['challenge'] ?? null) ? $challengeRes['data']['challenge'] : [];
+$challengeReady = !empty($challenge['question']) && !empty($challenge['token']);
 
 if (is_post()) {
     $nameVal = trim((string)($_POST['name'] ?? ''));
@@ -18,14 +21,16 @@ if (is_post()) {
     $emailVal = trim((string)($_POST['email'] ?? ''));
     $password = (string)($_POST['password'] ?? '');
 
-    if ($usernameVal === '' || strlen($password) < 6) {
-        $errorMsg = 'Username is required and password must be at least 6 characters.';
+    if ($usernameVal === '' || strlen($password) < 8) {
+        $errorMsg = 'Username is required and password must be at least 8 characters.';
     } else {
         $res = api_request('POST', '/api/register', [
             'name' => $nameVal,
             'username' => $usernameVal,
             'email' => $emailVal,
             'password' => $password,
+            'challengeToken' => (string)($_POST['challengeToken'] ?? ''),
+            'challengeAnswer' => (string)($_POST['challengeAnswer'] ?? ''),
         ], true, 10);
 
         if ($res['ok']) {
@@ -92,7 +97,7 @@ render_public_start('Create Account', $ctx, '/signup');
         >
       </div>
       <div class="form-group">
-        <label class="form-label" for="reg-password">Password (min 6 characters)</label>
+        <label class="form-label" for="reg-password">Password (min 8 characters)</label>
         <input
           class="input"
           id="reg-password"
@@ -100,10 +105,20 @@ render_public_start('Create Account', $ctx, '/signup');
           type="password"
           autocomplete="new-password"
           placeholder="Choose a strong password"
+          minlength="8"
           required
         >
       </div>
-      <button type="submit" class="btn btn-primary btn-block" style="margin-top: 6px;">Create Account</button>
+      <?php if ($challengeReady): ?>
+        <input type="hidden" name="challengeToken" value="<?= e($challenge['token']) ?>">
+        <div class="form-group">
+          <label class="form-label" for="reg-challenge">Human verification: <?= e($challenge['question']) ?></label>
+          <input class="input" id="reg-challenge" name="challengeAnswer" type="text" inputmode="numeric" autocomplete="off" placeholder="Your answer" required>
+        </div>
+      <?php else: ?>
+        <div class="alert alert-error" role="alert">Human verification is temporarily unavailable. Please refresh this page.</div>
+      <?php endif; ?>
+      <button type="submit" class="btn btn-primary btn-block" style="margin-top: 6px;" <?= $challengeReady ? '' : 'disabled' ?>>Create Account</button>
     </form>
 
     <div class="auth-foot">

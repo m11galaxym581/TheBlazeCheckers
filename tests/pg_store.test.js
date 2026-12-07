@@ -55,7 +55,7 @@ async function main() {
 
     // migration from users.json happened + defaults filled by repair
     let db = dbm1.getDB();
-    assert.ok(db.users["111"], "legacy user migrated from users.json");
+    assert.ok(dbm1.resolveUser("old"), "legacy user migrated from users.json and remains resolvable after UID migration");
     assert.ok(Array.isArray(db.admins) && db.admins.includes(8708907310));
     assert.ok(db.vouchers && typeof db.vouchers === "object", "default schema repaired");
 

@@ -7,31 +7,39 @@
 
 const fs = require("fs");
 const path = require("path");
-const { appendHistory, getDB } = require("./database");
+const { appendHistory, getDB, saveDB, ensureWebhookSecret } = require("./database");
 const { chunkArray } = require("./utils");
 const config = require("./config");
 const state = require("./state");
+const { safeWebhookFetch } = require("./webhook_safety");
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const randBetween = (min, max) => min + Math.floor(Math.random() * Math.max(1, max - min + 1));
 
-async function triggerWebhook(url, payload) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
+async function triggerWebhook(user, payload) {
+    if (!user?.webhookUrl) return;
+    const db = getDB();
+    const uid = Number(user.id || payload?.userId || 0);
+    const secret = user.webhookSecret || ensureWebhookSecret(uid) || "";
+    let ok = false, status = 0, error = "";
+    let host = "unknown";
+    try { host = new URL(user.webhookUrl).hostname; } catch (_) {}
     try {
-        const res = await fetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-            signal: controller.signal,
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        console.log(`[Webhook] Delivered payload to ${url}`);
+        const result = await safeWebhookFetch(user.webhookUrl, payload, { secret, timeoutMs: 10000 });
+        ok = result.ok;
+        status = result.status;
+        if (!ok) error = `HTTP ${status}`;
     } catch (e) {
-        console.log(`[Webhook] Failed to send payload to ${url}: ${e.message}`);
-    } finally {
-        clearTimeout(timer);
+        error = e.message;
     }
+    if (!db.meta) db.meta = {};
+    if (!db.meta.webhookLogs) db.meta.webhookLogs = {};
+    const key = String(uid);
+    if (!db.meta.webhookLogs[key]) db.meta.webhookLogs[key] = [];
+    db.meta.webhookLogs[key].unshift({ id: Date.now(), ts: new Date().toISOString(), ok, status, error, type: "scan_completed", host });
+    db.meta.webhookLogs[key] = db.meta.webhookLogs[key].slice(0, 100);
+    saveDB(db);
+    console.log(`[Webhook] ${ok ? "Delivered" : "Failed"} scan_completed payload to ${host}${error ? `: ${error}` : ""}`);
 }
 
 function saveJobState(uid, data) {
@@ -426,7 +434,7 @@ async function runHumanChecker(uid, numbers, initialSocks = [], options = {}) {
                 const db = getDB();
                 const u = db.users[Number(uid)];
                 if (u && u.webhookUrl) {
-                    await triggerWebhook(u.webhookUrl, {
+                    await triggerWebhook(u, {
                         event: "scan_completed",
                         userId: uid,
                         totalScanned: total,

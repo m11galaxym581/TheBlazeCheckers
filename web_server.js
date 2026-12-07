@@ -14,7 +14,7 @@ const crypto  = require("crypto");
 const config = require("./config");
 const { OWNER_ID, PORT, WEB_SECRET } = config;
 const { 
-    getDB, saveDB, isAdmin, isVIP, isSub, isBanned, isOwner, setWebhook, setUserLang, 
+    getDB, saveDB, isAdmin, isVIP, isSub, isBanned, isOwner, setWebhook, ensureWebhookSecret, setUserLang,
     addSubscriber, removeSubscriber, addVIP, removeVIP, 
     banUser, unbanUser, addAdmin, removeAdmin, addOwner, removeOwner,
     getStats, makeApiKey, generateApiKey, getUidByApiKey, 
@@ -26,14 +26,31 @@ const { warmupNodes, deleteSession, startSession, requestPairingCode, listUserSe
 const { runHumanChecker } = require("./checker");
 const state = require("./state");
 const proxyManager = require("./proxy_manager");
+const pgStore = require("./pg_store");
+const { validateWebhookUrl, safeWebhookFetch, WebhookSafetyError } = require("./webhook_safety");
+const backupStore = require("./backup");
+const jobStore = require("./job_store");
 
 function startServer() {
     const app = express(); 
     // Behind a reverse proxy (Render, Railway, nginx, Cloudflare) trust the first hop so
     // req.ip / rate-limits / login-lockouts see real client IPs, not the proxy's.
     if (process.env.TRUST_PROXY === "true" || config.isRailway || config.isRender) app.set("trust proxy", 1);
-    app.use(cors()); 
+    // Same-origin browser calls do not need CORS. Server-to-server API clients
+    // are unaffected, and arbitrary origins must not read authenticated APIs.
+    app.use(cors({ origin: false }));
     app.use(express.json({ limit: "15mb" })); // Increased limit for massive DB exports
+    app.use((req, res, next) => {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+        res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+        res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+        if (req.path.startsWith('/api/')) {
+            res.setHeader('Cache-Control', 'no-store, private');
+            res.setHeader('Pragma', 'no-cache');
+        }
+        next();
+    });
     app.get('/manifest.json', (req,res)=>res.sendFile(path.join(__dirname,'manifest.json')));
     // Static app assets (logo, PWA icons, favicon) — whitelisted filenames only.
     app.get('/assets/:file', (req, res) => {
@@ -54,7 +71,6 @@ function startServer() {
 
     // ── 🛡️ Lightweight API Rate Limiter ─────────────────────────────
     const rateBuckets = new Map();
-    const apiUsage = new Map();
     function createRateLimiter(max = 600, windowMs = 60_000) {
         return (req, res, next) => {
             const key = `${req.ip || req.socket.remoteAddress}:${req.path}`;
@@ -67,18 +83,45 @@ function startServer() {
             next();
         };
     }
+    setInterval(() => {
+        const now = Date.now();
+        for (const [key, bucket] of rateBuckets) if (bucket.reset <= now) rateBuckets.delete(key);
+        if (rateBuckets.size > 50000) {
+            for (const key of rateBuckets.keys()) {
+                rateBuckets.delete(key);
+                if (rateBuckets.size <= 40000) break;
+            }
+        }
+    }, 60_000).unref();
     app.use('/api', createRateLimiter(600, 60_000));
+    app.use('/api/login', createRateLimiter(30, 60_000));
+    app.use('/api/register', createRateLimiter(20, 60_000));
+    app.use('/api/signup', createRateLimiter(20, 60_000));
+    app.use('/api/human-challenge', createRateLimiter(60, 60_000));
+    app.use('/api/add-session', createRateLimiter(10, 60_000));
 
 
     // ── 🔐 WEB AUTH HELPERS ─────────────────────────────────────────
-    const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+    const DEFAULT_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
     const HUMAN_TTL_MS = 2 * 60 * 1000;
     const humanChallenges = new Map();
     const loginFailures = new Map();
 
+    function tokenTtlMs() {
+        const db = getDB();
+        const days = Math.max(1, Math.min(90, Number(db.meta?.security?.sessionTtlDays) || 7));
+        return days * 24 * 60 * 60 * 1000;
+    }
+
     function cleanupHumanChallenges() {
         const now = Date.now();
         for (const [id, ch] of humanChallenges.entries()) if (ch.exp < now) humanChallenges.delete(id);
+        if (humanChallenges.size > 10000) {
+            for (const id of humanChallenges.keys()) {
+                humanChallenges.delete(id);
+                if (humanChallenges.size <= 8000) break;
+            }
+        }
     }
     function createHumanChallenge(req) {
         cleanupHumanChallenges();
@@ -95,7 +138,7 @@ function startServer() {
     function verifyHumanChallenge(token, answer, req) {
         if (!token || answer === undefined || !String(token).includes(".")) return false;
         const [body, sig] = String(token).split(".");
-        if (!body || !sig || sign(body) !== sig) return false;
+        if (!body || !validSignature(body, sig)) return false;
         let payload;
         try { payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8")); } catch (_) { return false; }
         if (!payload.id || payload.exp < Date.now()) return false;
@@ -116,17 +159,50 @@ function startServer() {
     }
     function recordLoginFailure(req, uid) {
         const key = loginKey(req, uid);
-        const rec = loginFailures.get(key) || { count: 0, lockUntil: 0 };
+        const rec = loginFailures.get(key) || { count: 0, lockUntil: 0, lastFailure: Date.now() };
         rec.count++;
+        rec.lastFailure = Date.now();
         if (rec.count >= 5) { rec.lockUntil = Date.now() + 10 * 60 * 1000; rec.count = 0; }
         loginFailures.set(key, rec);
+        if (loginFailures.size > 20000) {
+            for (const existing of loginFailures.keys()) {
+                loginFailures.delete(existing);
+                if (loginFailures.size <= 16000) break;
+            }
+        }
     }
     function clearLoginFailures(req, uid) { loginFailures.delete(loginKey(req, uid)); }
+    setInterval(() => {
+        const now = Date.now();
+        for (const [key, rec] of loginFailures) {
+            if ((rec.lockUntil && rec.lockUntil <= now) || (!rec.lockUntil && now - (rec.lastFailure || now) > 30 * 60_000)) {
+                loginFailures.delete(key);
+            }
+        }
+    }, 60_000).unref();
 
     function b64url(obj) { return Buffer.from(JSON.stringify(obj)).toString("base64url"); }
-    function sign(data) { return crypto.createHmac("sha256", WEB_SECRET).update(data).digest("base64url"); }
-    const revokedSids = new Set();
+    function sign(data) { return crypto.createHmac("sha256", AUTH_SECRET).update(data).digest("base64url"); }
+    function validSignature(body, sig) {
+        const expected = sign(body);
+        if (typeof sig !== "string" || sig.length !== expected.length) return false;
+        return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+    }
+    const revokedSids = new Map(); // sid -> expiry timestamp
     const deviceSessions = new Map();
+    function revokeSid(sid, ttlMs = DEFAULT_TOKEN_TTL_MS) {
+        if (sid) revokedSids.set(sid, Date.now() + ttlMs);
+    }
+    setInterval(() => {
+        const now = Date.now();
+        for (const [sid, exp] of revokedSids) if (exp <= now) revokedSids.delete(sid);
+        if (revokedSids.size > 10000) {
+            for (const sid of revokedSids.keys()) {
+                revokedSids.delete(sid);
+                if (revokedSids.size <= 10000) break;
+            }
+        }
+    }, 60_000).unref();
     // Hydrate web login sessions from the DB document so that logged-in
     // devices (and their "log out all devices" state) survive redeploys.
     try {
@@ -152,27 +228,56 @@ function startServer() {
             saveDB(db);
         } catch (_) {}
     }
+    function revokeUserSessions(uid, keepSid = null) {
+        const rows = deviceSessions.get(uid) || [];
+        let revoked = 0;
+        for (const session of rows) {
+            if (session?.sid && session.sid !== keepSid) {
+                revokeSid(session.sid);
+                revoked++;
+            }
+        }
+        deviceSessions.set(uid, rows.filter((session) => session?.sid === keepSid));
+        persistDeviceSessions(uid);
+        return revoked;
+    }
+
     function createToken(uid, sid = crypto.randomBytes(12).toString("base64url")) {
-        const payload = { uid: Number(uid), sid, exp: Date.now() + TOKEN_TTL_MS, iat: Date.now() };
+        const now = Date.now();
+        const payload = { uid: Number(uid), sid, exp: now + tokenTtlMs(), iat: now };
         const body = b64url(payload);
         return `${body}.${sign(body)}`;
     }
     function verifyToken(token) {
         if (!token || typeof token !== "string" || !token.includes(".")) return null;
         const [body, sig] = token.split(".");
-        if (!body || !sig || sign(body) !== sig) return null;
+        if (!body || !validSignature(body, sig)) return null;
         try {
             const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
-            if (!payload.uid || payload.exp < Date.now() || (payload.sid && revokedSids.has(payload.sid))) return null;
+            if (!payload.uid || !payload.exp || payload.exp < Date.now()) return null;
+            if (payload.sid && (revokedSids.get(payload.sid) || 0) > Date.now()) return null;
             const db = getDB();
             const uid = resolveEffectiveUid(db, payload.uid);
             if (!uid || !db.users[uid] || db.users[uid]?.banned) return null;
+            // The persisted active-session list is authoritative across restarts.
+            if (payload.sid) {
+                const active = deviceSessions.get(uid) || db.meta?.webSessions?.[String(uid)] || [];
+                if (!Array.isArray(active) || !active.some((s) => s && s.sid === payload.sid)) return null;
+            }
             return { uid, sid: payload.sid };
         } catch (_) { return null; }
     }
     function parseCookies(req) {
         return String(req.headers.cookie || "").split(';').reduce((acc, part) => {
-            const i = part.indexOf('='); if (i > -1) acc[decodeURIComponent(part.slice(0,i).trim())] = decodeURIComponent(part.slice(i+1).trim());
+            const i = part.indexOf('=');
+            if (i <= -1) return acc;
+            try {
+                const name = decodeURIComponent(part.slice(0, i).trim());
+                const value = decodeURIComponent(part.slice(i + 1).trim());
+                if (name) acc[name] = value;
+            } catch (_) {
+                // Ignore malformed cookies instead of turning every request into a 500.
+            }
             return acc;
         }, {});
     }
@@ -180,7 +285,7 @@ function startServer() {
         const h = req.headers.authorization || "";
         if (h.startsWith("Bearer ")) return h.slice(7);
         const cookies = parseCookies(req);
-        return req.headers["x-auth-token"] || req.body?.token || req.query?.token || cookies.auth_token;
+        return req.headers["x-auth-token"] || req.body?.token || cookies.auth_token;
     }
     function cookieDomainAttr(req) {
         const host = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').split(':')[0].trim().toLowerCase();
@@ -189,12 +294,13 @@ function startServer() {
         }
         return '';
     }
-    function setAuthCookies(res, token, csrf, req) {
+    function setAuthCookies(res, token, csrf, req, ttlMs = tokenTtlMs()) {
         const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
         const dom = cookieDomainAttr(req);
+        const maxAge = Math.max(60, Math.floor(ttlMs / 1000));
         res.setHeader('Set-Cookie', [
-            `auth_token=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/${dom}; Max-Age=${TOKEN_TTL_MS/1000}${secure}`,
-            `csrf_token=${encodeURIComponent(csrf)}; SameSite=Lax; Path=/${dom}; Max-Age=${TOKEN_TTL_MS/1000}${secure}`
+            `auth_token=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/${dom}; Max-Age=${maxAge}${secure}`,
+            `csrf_token=${encodeURIComponent(csrf)}; SameSite=Lax; Path=/${dom}; Max-Age=${maxAge}${secure}`
         ]);
     }
     function clearAuthCookies(res, req) {
@@ -231,15 +337,6 @@ function startServer() {
     function optionalAuth(req, _res, next) {
         req.user = verifyToken(readToken(req));
         next();
-    }
-
-    function isUnsafeWebhookHost(hostname) {
-        const h = String(hostname || "").toLowerCase();
-        if (["localhost", "127.0.0.1", "0.0.0.0", "::1"].includes(h)) return true;
-        if (/^(10\.|192\.168\.|169\.254\.)/.test(h)) return true;
-        if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(h)) return true;
-        if (/^fc|^fd/.test(h)) return true; // basic IPv6 ULA guard
-        return false;
     }
 
     function assertSelfOrAdmin(req, res, uid) {
@@ -292,11 +389,89 @@ function startServer() {
         if (!db.meta.whiteLabel) db.meta.whiteLabel = { appName:"WS CHECKER", poweredBy:"Powered by WS CHECKER", support:"@FORURSUPPORT" };
         if (!db.meta.security) db.meta.security = { sessionTtlDays: 7 };
         if (!db.meta.shares) db.meta.shares = {};
+        if (!db.meta.apiUsage || typeof db.meta.apiUsage !== "object") db.meta.apiUsage = {};
+        if (!db.meta.supportChats || typeof db.meta.supportChats !== "object") db.meta.supportChats = {};
+        if (!Array.isArray(db.meta.notifications)) db.meta.notifications = [];
+        if (!db.meta.userNotifications || typeof db.meta.userNotifications !== "object") db.meta.userNotifications = {};
         if (!Array.isArray(db.meta.tickets)) db.meta.tickets = [];
         if (!Array.isArray(db.meta.incidents)) db.meta.incidents = [];
         if (!db.meta.uptimeDays || typeof db.meta.uptimeDays !== "object") db.meta.uptimeDays = {};
         if (!db.meta.statusTrackingSince) db.meta.statusTrackingSince = new Date().toISOString().slice(0, 10);
         return db;
+    }
+
+    const authState = ensureFeatureDB(getDB());
+    if (typeof authState.meta.authSecret !== "string" || authState.meta.authSecret.length < 32) {
+        authState.meta.authSecret = crypto.randomBytes(32).toString("hex");
+        saveDB(authState);
+    }
+    // Independent from WEB_SECRET and rotated automatically on first boot after
+    // this upgrade, invalidating tokens forged with any previously exposed key.
+    const AUTH_SECRET = authState.meta.authSecret;
+
+    const notificationState = ensureFeatureDB(getDB());
+    state.notifications = Array.isArray(notificationState.meta.notifications) ? notificationState.meta.notifications : [];
+    state.userNotifications = notificationState.meta.userNotifications && typeof notificationState.meta.userNotifications === "object"
+        ? notificationState.meta.userNotifications : {};
+    const originalUserNotification = state.pushUserNotification.bind(state);
+    const originalAdminNotification = state.pushNotification.bind(state);
+    state.pushUserNotification = function (uid, text, type = "info") {
+        originalUserNotification(uid, String(text).slice(0, 1000), type);
+        const db = ensureFeatureDB(getDB());
+        db.meta.userNotifications = state.userNotifications;
+        saveDB(db);
+    };
+    state.pushNotification = function (text, type = "info") {
+        originalAdminNotification(String(text).slice(0, 1000), type);
+        const db = ensureFeatureDB(getDB());
+        db.meta.notifications = state.notifications;
+        saveDB(db);
+    };
+
+    function safeUserDto(user, includeDetails = false) {
+        if (!user) return null;
+        let webhookHost = null;
+        if (user.webhookUrl) {
+            try { webhookHost = new URL(user.webhookUrl).hostname; } catch (_) {}
+        }
+        const apiKeys = Array.isArray(user.apiKeys)
+            ? user.apiKeys.map((k) => ({
+                createdAt: k?.createdAt || null,
+                expiresAt: k?.expiresAt || null,
+                active: k?.active !== false,
+            }))
+            : [];
+        const dto = {
+            id: user.id,
+            legacyUid: user.legacyUid ?? null,
+            username: user.username || null,
+            name: user.name || null,
+            email: user.email || null,
+            phone: user.phone || null,
+            joinedAt: user.joinedAt || null,
+            lastSeen: user.lastSeen || null,
+            lang: user.lang || "en",
+            count: Number(user.count || 0),
+            banned: !!user.banned,
+            proExpiry: user.proExpiry || null,
+            vipExpiry: user.vipExpiry || null,
+            hasPassword: !!(user.passwordHash || user.web_pass),
+            apiKeyPresent: !!user.apiKey,
+            apiKeyCreatedAt: user.apiKeyCreatedAt || null,
+            apiKeyExpiry: user.apiKeyExpiry || null,
+            apiKeysCount: apiKeys.length,
+            webhookConfigured: !!user.webhookUrl,
+            webhookHost,
+        };
+        if (includeDetails) {
+            dto.apiKeys = apiKeys;
+            dto.savedLists = Array.isArray(user.savedLists) ? user.savedLists : [];
+            dto.scanTemplates = Array.isArray(user.scanTemplates) ? user.scanTemplates : [];
+            dto.files = Array.isArray(user.files) ? user.files : [];
+            dto.notes = Array.isArray(user.notes) ? user.notes : [];
+            dto.payments = Array.isArray(user.payments) ? user.payments : [];
+        }
+        return dto;
     }
 
     const STATUS_RANK = { operational: 0, maintenance: 1, degraded_performance: 2, partial_outage: 3, full_outage: 4 };
@@ -380,42 +555,67 @@ function startServer() {
         return { d, overall, maint, compMap, activeIncidents };
     }
 
-    function recordHealthSnapshot() {
-        const db0 = ensureFeatureDB(getDB());
-        const today = new Date().toISOString().slice(0, 10);
-        let migrated = false;
-        if (!db0.meta.uptimeGraceCleanedV1) {
-            db0.meta.uptimeGraceCleanedV1 = true;
-            if ((db0.meta.incidents || []).length === 0 && db0.meta.uptimeDays?.[today]?.overall === "degraded_performance") {
-                delete db0.meta.uptimeDays[today];
-            }
-            migrated = true;
+    function ensureAutomaticNodeIncident(db, health) {
+        const now = new Date().toISOString();
+        const incidents = db.meta.incidents;
+        const existing = incidents.find((i) => i?.autoNodeIncident && i.status !== "resolved");
+        const unavailable = !health.maint && health.compMap.nodes.status !== "operational" && process.uptime() > 120;
+        if (unavailable && !existing) {
+            incidents.unshift({
+                id: `INC-${Date.now().toString(36).toUpperCase()}`,
+                title: "WhatsApp verification temporarily unavailable",
+                impact: "partial_outage",
+                status: "investigating",
+                components: ["nodes"],
+                autoNodeIncident: true,
+                createdAt: now,
+                updatedAt: now,
+                resolvedAt: null,
+                updates: [{
+                    ts: now,
+                    status: "investigating",
+                    message: "No connected WhatsApp execution nodes are available. The website and account services remain online, but number checks cannot run until a node is reconnected. Account owners can reconnect from Sessions.",
+                }],
+            });
+        } else if (!health.maint && health.compMap.nodes.status === "operational" && existing) {
+            existing.status = "resolved";
+            existing.updatedAt = now;
+            existing.resolvedAt = now;
+            existing.updates.unshift({ ts: now, status: "resolved", message: "A WhatsApp execution node is connected again. Verification availability is being monitored." });
         }
-        const { d, overall, compMap } = computePlatformHealth(db0);
-        const prev = d.meta.uptimeDays[today];
-        const nextComp = {};
-        for (const [k, v] of Object.entries(compMap)) {
-            nextComp[k] = prev?.components?.[k] ? worseStatus(prev.components[k], v.status) : v.status;
-        }
-        const nextOverall = prev?.overall ? worseStatus(prev.overall, overall) : overall;
-        const unchanged = !migrated && prev && prev.overall === nextOverall && JSON.stringify(prev.components) === JSON.stringify(nextComp);
-        if (!unchanged) {
-            d.meta.uptimeDays[today] = { overall: nextOverall, components: nextComp, updatedAt: new Date().toISOString() };
-            const cutoff = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
-            for (const dayKey of Object.keys(d.meta.uptimeDays)) {
-                if (dayKey < cutoff) delete d.meta.uptimeDays[dayKey];
-            }
-            saveDB(d);
-        }
-        return d;
     }
 
-    function scoreForStatus(s) {
-        if (s === "operational" || s === "maintenance") return 100;
-        if (s === "degraded_performance") return 99.0;
-        if (s === "partial_outage") return 95.0;
-        if (s === "full_outage") return 0;
-        return null;
+    function recordHealthSnapshot() {
+        const db0 = ensureFeatureDB(getDB());
+        const health = computePlatformHealth(db0);
+        ensureAutomaticNodeIncident(db0, health);
+        const { overall, compMap } = computePlatformHealth(db0);
+        const today = new Date().toISOString().slice(0, 10);
+        const prev = db0.meta.uptimeDays[today];
+        const previousSampleMs = Date.parse(prev?.sampledAt || "");
+        const sampleDue = !Number.isFinite(previousSampleMs) || Date.now() - previousSampleMs >= 60000;
+        const nextComp = {};
+        const componentSamples = {};
+        for (const [key, value] of Object.entries(compMap)) {
+            const old = prev?.components?.[key] ? (prev.componentSamples?.[key] || { samples: 0, unavailable: 0 }) : { samples: 0, unavailable: 0 };
+            const samples = old.samples + (sampleDue ? 1 : 0);
+            const unavailable = old.unavailable + (sampleDue && !["operational", "maintenance"].includes(value.status) ? 1 : 0);
+            nextComp[key] = prev?.components?.[key] ? worseStatus(prev.components[key], value.status) : value.status;
+            componentSamples[key] = { samples, unavailable };
+        }
+        const nextOverall = prev?.overall ? worseStatus(prev.overall, overall) : overall;
+        const sampledAt = sampleDue ? new Date().toISOString() : prev.sampledAt;
+        const unchanged = prev && prev.overall === nextOverall && JSON.stringify(prev.components) === JSON.stringify(nextComp)
+            && JSON.stringify(prev.componentSamples) === JSON.stringify(componentSamples) && prev.sampledAt === sampledAt;
+        if (!unchanged) {
+            db0.meta.uptimeDays[today] = { overall: nextOverall, components: nextComp, componentSamples, sampledAt, updatedAt: new Date().toISOString() };
+            const cutoff = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
+            for (const dayKey of Object.keys(db0.meta.uptimeDays)) {
+                if (dayKey < cutoff) delete db0.meta.uptimeDays[dayKey];
+            }
+            saveDB(db0);
+        }
+        return db0;
     }
 
     function buildPublicStatusPayload() {
@@ -436,6 +636,7 @@ function startServer() {
                 date: dt,
                 status: rec ? rec.overall : "no_data",
                 components: rec?.components || null,
+                samples: rec?.componentSamples || null,
             });
         }
 
@@ -445,15 +646,23 @@ function startServer() {
                 status: day.components?.[c.id] || (day.status === "no_data" ? "no_data" : day.status),
             }));
             const tracked = series.filter(x => x.status !== "no_data");
-            const avg = tracked.length
-                ? tracked.reduce((sum, x) => sum + (scoreForStatus(x.status) ?? 100), 0) / tracked.length
-                : 100;
+            let uptimePct = null;
+            const totals = days90.reduce((acc, day) => {
+                const sample = day.samples?.[c.id];
+                if (sample) {
+                    acc.samples += Number(sample.samples) || 0;
+                    acc.unavailable += Number(sample.unavailable) || 0;
+                }
+                return acc;
+            }, { samples: 0, unavailable: 0 });
+            if (totals.samples > 0) uptimePct = Math.max(0, (1 - totals.unavailable / totals.samples) * 100).toFixed(2);
             return {
                 id: c.id,
                 name: c.name,
                 description: c.description,
                 status: c.status,
-                uptimePct: avg.toFixed(2),
+                uptimePct,
+                sampledObservations: totals.samples,
                 trackedDays: tracked.length,
                 days: series,
             };
@@ -481,6 +690,9 @@ function startServer() {
             maintenance: maint,
             trackingSince: db.meta.statusTrackingSince,
             checkedAt: new Date().toISOString(),
+            sampleIntervalSeconds: 60,
+            storage: (() => { const info = storageInfo(); return { backend: info.backend, durable: info.durable, postgresConnected: info.pgConnected }; })(),
+            lastBackupAt: db.meta.lastBackupAt || null,
             components,
             days: days90,
             activeIncidents: activeIncidents.map(i => ({
@@ -520,6 +732,13 @@ function startServer() {
         return { db, u, id, uid: nUid };
     }
     if (!state.jobQueue) state.jobQueue = [];
+    jobStore.listJobs().then((jobs) => {
+        for (const job of jobs) {
+            if (state.jobQueue.some((existing) => existing.id === job.id)) continue;
+            state.jobQueue.push(job);
+        }
+        if (jobs.length) console.log(`[Queue] Restored ${jobs.length} persisted job(s).`);
+    }).catch((err) => console.error("[Queue] Restore failed:", err.message));
     function startWebCheckJob(uid, numbers, options = {}) {
         const nUid = Number(uid);
         const db = getDB();
@@ -534,6 +753,9 @@ function startServer() {
             return { ok: false, status: 409, error: "A check job is already running for your account." };
         }
         if (state.processingUsers.size >= (dynConfig.MAX_PARALLEL || 5)) {
+            if (state.jobQueue.length >= 50 || state.jobQueue.filter((job) => Number(job.uid) === nUid).length >= 3) {
+                return { ok: false, status: 429, error: "The queue is full. Please wait for your existing jobs to finish." };
+            }
             const job = enqueueCheckJob(nUid, numbers, "web", options);
             return { ok: true, queued: true, position: state.jobQueue.length, jobId: job.id };
         }
@@ -550,7 +772,7 @@ function startServer() {
 
         const activeSocks = state.getActiveSocksForUser(nUid);
         if (activeSocks.length === 0) {
-            return { ok: false, status: 400, error: "No active WhatsApp nodes available. Connect a node in Sessions first." };
+            return { ok: false, status: 503, error: "No active WhatsApp nodes available. Connect a node in Sessions first." };
         }
 
         state.addProcessing(nUid);
@@ -575,8 +797,11 @@ function startServer() {
                 if (!job) break;
                 if (state.isProcessing(job.uid)) { state.jobQueue.push(job); break; }
                 const res = startWebCheckJob(job.uid, job.numbers, { mode: job.mode });
+                Promise.resolve(job._persist).catch(() => {}).then(() => jobStore.deleteJob(job.id)).catch(() => {});
                 if (res.ok && !res.queued && state.pushUserNotification) {
                     state.pushUserNotification(job.uid, `Queued job started: ${job.numbers.length} numbers`, 'info');
+                } else if (!res.ok && state.pushUserNotification) {
+                    state.pushUserNotification(job.uid, `Queued job could not start: ${res.error || "Please try again."}`, 'error');
                 }
             }
         } catch(e) { console.error('Queue processor error:', e.message); }
@@ -599,12 +824,41 @@ function startServer() {
 
     app.use('/api', requireCsrf);
 
+    function apiKeyFromRequest(req) {
+        const auth = String(req.headers.authorization || "");
+        if (auth.startsWith("Bearer ")) return auth.slice(7).trim();
+        return String(req.headers["x-api-key"] || "").trim();
+    }
+
+    function withDeadline(promise, timeoutMs, message = "Operation timed out.") {
+        let timer;
+        const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(message)), Math.max(1, Number(timeoutMs) || 10000));
+        });
+        return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+    }
+
+    function recordApiUsage(uid, success) {
+        const db = ensureFeatureDB(getDB());
+        const today = new Date().toISOString().slice(0, 10);
+        const usage = db.meta.apiUsage[String(uid)] || { today, requests: 0, success: 0, fail: 0, lastRequest: null };
+        if (usage.today !== today) Object.assign(usage, { today, requests: 0, success: 0, fail: 0 });
+        usage.requests++;
+        if (success) usage.success++; else usage.fail++;
+        usage.lastRequest = new Date().toISOString();
+        db.meta.apiUsage[String(uid)] = usage;
+        saveDB(db);
+        return usage;
+    }
+
     // ============================================================
     // 🔌 EXTERNAL B3AST API (FOR RESELLERS / OTHER SOFTWARES)
     // ============================================================
     app.get("/api/v1/check", async (req, res) => {
-        const { key, number } = req.query;
-        if (!key || !number) return res.status(400).json({ ok: false, error: "API Key and number required." });
+        if (req.query.key) return res.status(400).json({ ok: false, error: "Do not put API keys in URLs. Use Authorization: Bearer <key> or X-API-Key." });
+        const key = apiKeyFromRequest(req);
+        const number = req.query.number;
+        if (!key || !number) return res.status(400).json({ ok: false, error: "API Key header and number required." });
         
         const uid = getUidByApiKey(key);
         if (!uid) return res.status(401).json({ ok: false, error: "Invalid API Key." });
@@ -613,33 +867,28 @@ function startServer() {
         if (safeNumber.length < 7 || safeNumber.length > 15) return res.status(400).json({ ok: false, error: "Invalid number." });
         
         const socks = state.getActiveSocksForUser(uid);
-        if(socks.length === 0) return res.status(500).json({ ok: false, error: "No active WhatsApp nodes available." });
+        if(socks.length === 0) return res.status(503).json({ ok: false, error: "No active WhatsApp nodes available. Please try again later." });
         
         try {
             const sock = socks[Math.floor(Math.random() * socks.length)];
             const startCall = Date.now();
             
-            const [waRes] = await Promise.race([
-                sock.onWhatsApp(safeNumber),
-                new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 10000))
-            ]);
+            const [waRes] = await withDeadline(sock.onWhatsApp(safeNumber), 10000, "Node request timed out.");
             
             const latency = Date.now() - startCall;
             if (state.updateNodeHealth) state.updateNodeHealth(sock.user?.id || "node", latency);
             if (state.recordNodeResult) state.recordNodeResult(sock, true, latency);
-            const usage = apiUsage.get(uid) || { today: new Date().toISOString().slice(0,10), requests:0, success:0, fail:0, lastRequest:null };
-            const today = new Date().toISOString().slice(0,10); if (usage.today !== today) { usage.today=today; usage.requests=0; usage.success=0; usage.fail=0; }
-            usage.requests++; usage.success++; usage.lastRequest = new Date().toISOString(); apiUsage.set(uid, usage);
+            recordApiUsage(uid, true);
 
             let isBiz = false, bizCategory = "N/A", dp = "No DP", about = "N/A";
             
             if (waRes?.exists) {
                 // Deep Scraping for API
                 try { 
-                    const biz = await sock.getBusinessProfile(waRes.jid); 
+                    const biz = await withDeadline(sock.getBusinessProfile(waRes.jid), 4000, "Profile request timed out.");
                     if(biz) { isBiz = true; bizCategory = biz.category || "N/A"; } 
                 } catch(e){}
-                try { about = (await sock.fetchStatus(waRes.jid))?.status || "N/A"; } catch(e){}
+                try { about = (await withDeadline(sock.fetchStatus(waRes.jid), 4000, "Status request timed out."))?.status || "N/A"; } catch(e){}
                 try { dp = await sock.profilePictureUrl(waRes.jid, 'image'); } catch(e){}
             }
 
@@ -653,23 +902,41 @@ function startServer() {
                 dp: dp
             });
         } catch(e) {
-            const usage = apiUsage.get(uid) || { today: new Date().toISOString().slice(0,10), requests:0, success:0, fail:0, lastRequest:null };
-            usage.requests++; usage.fail++; usage.lastRequest = new Date().toISOString(); apiUsage.set(uid, usage);
-            res.status(500).json({ ok: false, error: "Node processing error or timeout." }); 
+            recordApiUsage(uid, false);
+            res.status(e?.message === "Node request timed out." ? 504 : 502).json({ ok: false, error: "Node processing error or timeout." });
         }
     });
 
 
     app.post("/api/v1/batch-check", async (req, res) => {
-        const { key, numbers } = req.body || {};
+        const key = apiKeyFromRequest(req) || String(req.body?.key || "");
+        const numbers = req.body?.numbers;
         if (!key || !Array.isArray(numbers)) return res.status(400).json({ ok:false, error:"API key and numbers[] required" });
-        const uid = getUidByApiKey(key); if (!uid) return res.status(401).json({ ok:false, error:"Invalid API Key" });
-        if (!isSub(uid)) return res.status(403).json({ ok:false, error:"PRO/VIP subscription required" });
-        const safe = [...new Set(numbers.map(n=>String(n).replace(/[^0-9]/g,'')).filter(n=>n.length>=7&&n.length<=15))].slice(0, 100);
-        const socks = state.getActiveSocksForUser(uid); if(!socks.length) return res.status(500).json({ ok:false, error:"No active nodes" });
+        const uid = getUidByApiKey(key); if (!uid) return res.status(401).json({ok:false, error:"Invalid API Key"});
+        if (!isSub(uid)) return res.status(403).json({ok:false, error:"PRO/VIP subscription required"});
+        if (numbers.length > 100) return res.status(400).json({ ok:false, error:"Batch limit is 100 numbers." });
+        const safe = [...new Set(numbers.map(n=>String(n).replace(/[^0-9]/g,'')).filter(n=>n.length>=7&&n.length<=15))];
+        if (!safe.length || safe.length !== numbers.length) return res.status(400).json({ ok:false, error:"Every number must contain 7-15 digits." });
+        const socks = state.getActiveSocksForUser(uid);
+        if (!socks.length) return res.status(503).json({ ok:false, error:"No active WhatsApp nodes available. Please try again later." });
         const results=[]; let i=0;
-        async function worker(){ while(i<safe.length){ const n=safe[i++]; const sock=socks[i%socks.length]; try{ const [r]=await Promise.race([sock.onWhatsApp(n), new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')),10000))]); results.push({number:n,exists:!!r?.exists}); if(state.recordNodeResult) state.recordNodeResult(sock,true,0); }catch(e){ results.push({number:n,error:'timeout/failed'}); if(state.recordNodeResult) state.recordNodeResult(sock,false,0); } } }
+        const deadline = Date.now() + 210000;
+        async function worker(){
+            while (i < safe.length) {
+                if (Date.now() >= deadline) break;
+                const n=safe[i++]; const sock=socks[i%socks.length];
+                try {
+                    const [r]=await withDeadline(sock.onWhatsApp(n), 8000, "Node request timed out.");
+                    results.push({number:n,exists:!!r?.exists});
+                    if(state.recordNodeResult) state.recordNodeResult(sock,true,0);
+                } catch(e) {
+                    results.push({number:n,error:'timeout/failed'});
+                    if(state.recordNodeResult) state.recordNodeResult(sock,false,0);
+                }
+            }
+        }
         await Promise.all(Array.from({length:Math.min(5,safe.length)}, worker));
+        recordApiUsage(uid, results.every(r => !r.error));
         res.json({ ok:true, count:results.length, results });
     });
 
@@ -744,7 +1011,9 @@ function startServer() {
         setAuthCookies(res, token, csrfToken, req);
         const sessions = deviceSessions.get(nUid) || [];
         sessions.unshift({ sid, ip: req.ip || req.socket.remoteAddress, ua: req.headers['user-agent'] || 'Unknown', lastLogin: new Date().toISOString() });
-        deviceSessions.set(nUid, sessions.slice(0, 10));
+        const kept = sessions.slice(0, 10);
+        for (const dropped of sessions.slice(10)) revokeSid(dropped.sid);
+        deviceSessions.set(nUid, kept);
         persistDeviceSessions(nUid);
 
         res.json({ 
@@ -771,6 +1040,9 @@ function startServer() {
     }
 
     app.post("/api/login", (req, res) => {
+        if (!verifyHumanChallenge(req.body?.challengeToken, req.body?.challengeAnswer, req)) {
+            return res.status(400).json({ ok: false, message: "Human verification failed or expired. Please try again." });
+        }
         const identifier = String(req.body?.identifier || req.body?.username || req.body?.uid || "").trim();
         const password = req.body?.password;
         const lockSubject = identifier.toLowerCase() || "unknown";
@@ -791,6 +1063,9 @@ function startServer() {
     });
 
     function handleRegister(req, res) {
+        if (!verifyHumanChallenge(req.body?.challengeToken, req.body?.challengeAnswer, req)) {
+            return res.status(400).json({ ok: false, message: "Human verification failed or expired. Please try again." });
+        }
         const db = getDB();
         if (db.meta?.maintenance) {
             return res.status(503).json({ ok: false, message: "Registration is disabled during maintenance." });
@@ -841,7 +1116,7 @@ function startServer() {
     });
     app.post("/api/security/logout-all", requireAuth, (req, res) => {
         const sessions = deviceSessions.get(req.user.uid) || [];
-        sessions.forEach(s => revokedSids.add(s.sid));
+        sessions.forEach(s => revokeSid(s.sid));
         deviceSessions.set(req.user.uid, []);
         persistDeviceSessions(req.user.uid);
         clearAuthCookies(res, req);
@@ -849,7 +1124,7 @@ function startServer() {
     });
 
     app.post("/api/logout", requireAuth, (req, res) => { 
-        if (req.user.sid) revokedSids.add(req.user.sid);
+        if (req.user.sid) revokeSid(req.user.sid);
         const arr = (deviceSessions.get(req.user.uid) || []).filter(s => s.sid !== req.user.sid);
         deviceSessions.set(req.user.uid, arr);
         persistDeviceSessions(req.user.uid);
@@ -857,8 +1132,8 @@ function startServer() {
     });
 
     app.get("/api/user/api-usage", requireAuth, (req, res) => {
-        const db = getDB(); const u = db.users[req.user.uid] || {};
-        res.json({ ok:true, apiKey:u.apiKey || null, usage: apiUsage.get(req.user.uid) || { today:new Date().toISOString().slice(0,10), requests:0, success:0, fail:0, lastRequest:null } });
+        const db = ensureFeatureDB(getDB()); const u = db.users[req.user.uid] || {};
+        res.json({ ok:true, apiKey:u.apiKey || null, usage: db.meta.apiUsage[String(req.user.uid)] || { today:new Date().toISOString().slice(0,10), requests:0, success:0, fail:0, lastRequest:null } });
     });
 
     app.post("/api/user/language", requireAuth, (req, res) => {
@@ -870,8 +1145,8 @@ function startServer() {
 
     app.post("/api/user/change-password", requireAuth, (req, res) => {
         const { currentPassword, newPassword } = req.body || {};
-        if (!newPassword || String(newPassword).length < 6) {
-            return res.status(400).json({ ok: false, error: "New password must be at least 6 characters." });
+        if (!newPassword || String(newPassword).length < 8) {
+            return res.status(400).json({ ok: false, error: "New password must be at least 8 characters." });
         }
         const db = getDB();
         const u = db.users[req.user.uid];
@@ -880,8 +1155,9 @@ function startServer() {
             return res.status(401).json({ ok: false, error: "Current password is incorrect." });
         }
         changeUserPassword(req.user.uid, newPassword);
-        audit(req.user.uid, "password_change", req.user.uid);
-        res.json({ ok: true });
+        const revoked = revokeUserSessions(req.user.uid, req.user.sid);
+        audit(req.user.uid, "password_change", req.user.uid, { revokedOtherSessions: revoked });
+        res.json({ ok: true, revokedOtherSessions: revoked });
     });
 
     app.post("/api/user/redeem-voucher", requireAuth, (req, res) => {
@@ -895,23 +1171,27 @@ function startServer() {
     });
 
     app.get("/api/support/messages", requireAuth, (req, res) => {
-        res.json({ ok: true, history: state.chats[String(req.user.uid)] || [] });
+        const db = ensureFeatureDB(getDB());
+        const uid = String(req.user.uid);
+        const history = db.meta.supportChats[uid] || state.chats[uid] || [];
+        res.json({ ok: true, history });
     });
 
     app.post("/api/support/send", requireAuth, (req, res) => {
-        const text = String(req.body?.text || "").trim();
+        const text = String(req.body?.text || "").trim().slice(0, 4000);
         if (!text) return res.status(400).json({ ok: false, error: "Message cannot be empty." });
         const uid = String(req.user.uid);
-        const db = getDB();
+        const db = ensureFeatureDB(getDB());
         const u = db.users[req.user.uid] || {};
+        const message = { sender: "user", text, ts: new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" }) };
+        if (!db.meta.supportChats[uid]) db.meta.supportChats[uid] = [];
+        db.meta.supportChats[uid].push(message);
+        db.meta.supportChats[uid] = db.meta.supportChats[uid].slice(-200);
         if (!state.chats[uid]) state.chats[uid] = [];
-        state.chats[uid].push({
-            sender: "user",
-            text,
-            ts: new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" }),
-        });
+        state.chats[uid] = db.meta.supportChats[uid];
+        saveDB(db);
         state.pushNotification(`Support message from ${u.name || u.username || uid}`, "info");
-        res.json({ ok: true, history: state.chats[uid] });
+        res.json({ ok: true, history: db.meta.supportChats[uid] });
     });
 
     app.post("/api/user/generate-api", requireAuth, (req, res) => {
@@ -1002,17 +1282,30 @@ function startServer() {
     });
 
     // ── Webhook Save (User) ──
-    app.post("/api/user/set-webhook", requireAuth, (req, res) => {
+    app.get("/api/user/webhook-secret", requireAuth, (req, res) => {
+        const db = ensureFeatureDB(getDB());
+        if (db.meta.featureFlags?.webhooks === false) return res.status(403).json({ ok: false, error: "Webhooks are disabled." });
+        const user = db.users[req.user.uid];
+        if (!user?.webhookUrl) return res.json({ ok: true, webhookSecret: null });
+        res.json({ ok: true, webhookSecret: ensureWebhookSecret(req.user.uid) });
+    });
+
+    app.post("/api/user/set-webhook", requireAuth, async (req, res) => {
         const { webhook } = req.body;
         const nUid = req.user.uid;
+        const db = ensureFeatureDB(getDB());
+        if (db.meta.featureFlags?.webhooks === false) return res.status(403).json({ ok: false, message: "Webhooks are disabled." });
         if (!webhook) return res.status(400).json({ ok: false, message: "Missing webhook URL" });
-        let parsed;
-        try { parsed = new URL(String(webhook)); } catch (_) { return res.status(400).json({ ok: false, message: "Invalid URL" }); }
-        if (!["http:", "https:"].includes(parsed.protocol)) return res.status(400).json({ ok: false, message: "Only http/https URLs are allowed" });
-        if (isUnsafeWebhookHost(parsed.hostname)) return res.status(400).json({ ok: false, message: "Unsafe webhook host" });
         if (!isSub(nUid)) return res.status(403).json({ ok: false, message: "PRO/VIP required" });
+        let parsed;
+        try {
+            parsed = await validateWebhookUrl(String(webhook));
+        } catch (err) {
+            return res.status(err instanceof WebhookSafetyError ? err.status : 400).json({ ok: false, message: err.message });
+        }
         setWebhook(nUid, parsed.toString());
-        res.json({ ok: true, webhookUrl: parsed.toString() });
+        const secret = ensureWebhookSecret(nUid);
+        res.json({ ok: true, webhookUrl: parsed.toString(), webhookSecret: secret });
     });
 
     // ── Checker Controls ──
@@ -1152,12 +1445,7 @@ function startServer() {
             .filter(a => Number(a.actor) === id || String(a.target) === String(id))
             .slice(0, 15);
         const recentHistory = (db.history[id] || []).slice(0, 20);
-        const safeUser = {
-            ...u,
-            hasPassword: !!(u.passwordHash || u.web_pass),
-            passwordHash: undefined,
-            web_pass: undefined,
-        };
+        const safeUser = safeUserDto(u, true);
         res.json({
             ok: true,
             uid: id,
@@ -1199,10 +1487,17 @@ function startServer() {
     app.post("/api/admin/user/:uid/reset-pass", requireAdmin, (req, res) => {
         const resolved = resolveAdminTarget(res, req.params.uid);
         if (!resolved) return;
+        if (resolved.uid === Number(req.user.uid)) {
+            return res.status(403).json({ ok: false, error: "Use Change Password to reset your own password." });
+        }
+        if ((isOwner(resolved.uid) || isAdmin(resolved.uid)) && !isOwner(req.user.uid)) {
+            return res.status(403).json({ ok: false, error: "Only an owner can reset an owner or administrator password." });
+        }
         const pass = generateWebPass(resolved.uid);
         if (!pass) return res.status(404).json({ ok: false, error: "User not found." });
-        audit(req.user.uid, "reset_web_pass", resolved.uid);
-        res.json({ ok: true, uid: resolved.uid, password: pass });
+        const revoked = revokeUserSessions(resolved.uid);
+        audit(req.user.uid, "reset_web_pass", resolved.uid, { revokedSessions: revoked });
+        res.json({ ok: true, uid: resolved.uid, password: pass, revokedSessions: revoked });
     });
     app.post("/api/admin/user/:uid/payment", requireAdmin, (req, res) => {
         const resolved = resolveAdminTarget(res, req.params.uid);
@@ -1224,6 +1519,9 @@ function startServer() {
     app.post("/api/admin/user/:uid/revoke-keys", requireAdmin, (req, res) => {
         const resolved = resolveAdminTarget(res, req.params.uid);
         if (!resolved) return;
+        if (isOwner(resolved.uid) && !isOwner(req.user.uid)) {
+            return res.status(403).json({ ok: false, error: "Only an owner can revoke another owner's API keys." });
+        }
         const feat = userFeature(resolved.uid);
         if (!feat) return res.status(404).json({ ok: false, error: "User not found." });
         const { db, u } = feat;
@@ -1236,10 +1534,13 @@ function startServer() {
     app.post("/api/admin/user/:uid/logout-devices", requireAdmin, (req, res) => {
         const resolved = resolveAdminTarget(res, req.params.uid);
         if (!resolved) return;
+        if (isOwner(resolved.uid) && !isOwner(req.user.uid)) {
+            return res.status(403).json({ ok: false, error: "Only an owner can force-logout another owner." });
+        }
         const id = resolved.uid;
         const list = deviceSessions.get(id) || [];
         for (const d of list) {
-            if (d?.sid) revokedSids.add(d.sid);
+            if (d?.sid) revokeSid(d.sid);
         }
         deviceSessions.set(id, []);
         persistDeviceSessions(id);
@@ -1256,6 +1557,7 @@ function startServer() {
         if (db.users[id].banned && !db.banned.includes(id)) db.banned.push(id);
         if (!db.users[id].banned) db.banned = db.banned.filter(x => Number(x) !== id);
         saveDB(db);
+        if (db.users[id].banned) revokeUserSessions(id);
         audit(req.user.uid, "ban_toggle", id, { banned: db.users[id].banned });
         res.json({ ok: true, uid: id, banned: db.users[id].banned });
     });
@@ -1269,7 +1571,28 @@ function startServer() {
     app.get("/api/admin/vouchers-export", requireAdmin, (req,res)=>{ const db=getDB(); let csv='Code,Type,Days,Uses,Disabled,ExpiresAt,UsedBy\n'; Object.entries(db.vouchers||{}).forEach(([c,v])=>{csv += `${c},${v.type},${v.days},${v.uses},${!!v.disabled},${v.expiresAt||''},"${(v.usedBy||[]).join('|')}"\n`;}); res.type('text/csv').send(csv); });
 
     app.get("/api/webhook/logs", requireAuth, (req,res)=>{ const db=ensureFeatureDB(getDB()); res.json({ok:true,logs:db.meta.webhookLogs[String(req.user.uid)]||[]}); });
-    app.post("/api/webhook/test", requireAuth, async (req,res)=>{ const db=ensureFeatureDB(getDB()); const u=db.users[req.user.uid]; if(!u?.webhookUrl) return res.status(400).json({ok:false,error:'Webhook URL not set'}); let ok=false, status=0, error=''; try{ const r=await fetch(u.webhookUrl,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({event:'test',userId:req.user.uid,ts:new Date().toISOString()})}); ok=r.ok; status=r.status; }catch(e){ error=e.message; } const log={id:Date.now(),ts:new Date().toISOString(),ok,status,error,type:'test'}; if(!db.meta.webhookLogs[String(req.user.uid)]) db.meta.webhookLogs[String(req.user.uid)]=[]; db.meta.webhookLogs[String(req.user.uid)].unshift(log); saveDB(db); res.json({ok,log}); });
+    app.post("/api/webhook/test", requireAuth, async (req, res) => {
+        const db = ensureFeatureDB(getDB());
+        if (db.meta.featureFlags?.webhooks === false) return res.status(403).json({ ok: false, error: "Webhooks are disabled." });
+        const u = db.users[req.user.uid];
+        if (!u?.webhookUrl) return res.status(400).json({ ok: false, error: "Webhook URL not set" });
+        const secret = ensureWebhookSecret(req.user.uid);
+        let ok = false, status = 0, error = "";
+        try {
+            const result = await safeWebhookFetch(u.webhookUrl, { event: "test", userId: req.user.uid, ts: new Date().toISOString() }, { secret, timeoutMs: 10000 });
+            ok = result.ok;
+            status = result.status;
+            if (!ok) error = `HTTP ${status}`;
+        } catch (e) {
+            error = e.message;
+        }
+        const log = { id: Date.now(), ts: new Date().toISOString(), ok, status, error, type: "test" };
+        if (!db.meta.webhookLogs[String(req.user.uid)]) db.meta.webhookLogs[String(req.user.uid)] = [];
+        db.meta.webhookLogs[String(req.user.uid)].unshift(log);
+        db.meta.webhookLogs[String(req.user.uid)] = db.meta.webhookLogs[String(req.user.uid)].slice(0, 100);
+        saveDB(db);
+        res.json({ ok, log });
+    });
 
     app.post("/api/api-key/revoke", requireAuth, (req,res)=>{ const db=getDB(); if(db.users[req.user.uid]) db.users[req.user.uid].apiKey=null; saveDB(db); audit(req.user.uid,'api_key_revoke',req.user.uid); res.json({ok:true}); });
     app.post("/api/api-key/secondary", requireAuth, (req,res)=>{ if (!isSub(req.user.uid)) return res.status(403).json({ ok: false, error: "PRO/VIP required." }); const feat=userFeature(req.user.uid); if(!feat) return res.status(404).json({ok:false,error:"User not found."}); const {db,u}=feat; const days=req.body.expiry==="7"?7:(req.body.expiry==="30"?30:null); const key=makeApiKey(); u.apiKeys.unshift({key,createdAt:new Date().toISOString(),expiresAt:days?Date.now()+days*86400000:null,active:true}); saveDB(db); audit(req.user.uid,'api_key_secondary',req.user.uid,{days}); res.json({ok:true,key,expiresInDays:days}); });
@@ -1306,16 +1629,93 @@ function startServer() {
 
     // ── User Notification Center ──
     app.get("/api/notifications", requireAuth, (req, res) => res.json({ ok:true, notifs: state.userNotifications[String(req.user.uid)] || [] }));
-    app.post("/api/notifications/clear", requireAuth, (req, res) => { state.userNotifications[String(req.user.uid)] = []; res.json({ ok:true }); });
+    app.post("/api/notifications/clear", requireAuth, (req, res) => {
+        state.userNotifications[String(req.user.uid)] = [];
+        const db = ensureFeatureDB(getDB());
+        db.meta.userNotifications = state.userNotifications;
+        saveDB(db);
+        res.json({ ok:true });
+    });
 
     app.post("/api/admin/security", requireOwner, (req,res)=>{ const db=ensureFeatureDB(getDB()); const days=Math.max(1,Math.min(90,Number(req.body.sessionTtlDays||7))); db.meta.security.sessionTtlDays=days; saveDB(db); audit(req.user.uid,'security_update','sessionTtl',{days}); res.json({ok:true,security:db.meta.security}); });
     app.get("/api/admin/security-center", requireAdmin, (req,res)=>{ const db=ensureFeatureDB(getDB()); const suspects=Object.values(db.users||{}).filter(u=>u.banned||u.count>100000).map(u=>({id:u.id,name:u.name,banned:u.banned,count:u.count||0})); res.json({ok:true,suspects,audit:(db.meta.auditLogs||[]).slice(0,20),sessions:Object.fromEntries(deviceSessions),features:db.meta.featureFlags||{},security:db.meta.security}); });
     app.get("/api/admin/abuse", requireAdmin, (req,res)=>{ const db=getDB(); const suspects=Object.values(db.users||{}).filter(u=>u.banned||u.count>100000).map(u=>({id:u.id,name:u.name,banned:u.banned,count:u.count||0})); res.json({ok:true,suspects}); });
     app.get("/api/admin/feature-flags", requireAdmin, (req,res)=>{ const db=ensureFeatureDB(getDB()); if(!db.meta.featureFlags) db.meta.featureFlags={api:true,batchApi:true,webhooks:true,publicShare:true,proxyPool:true,pwa:true}; res.json({ok:true,features:db.meta.featureFlags}); });
     app.post("/api/admin/feature-flags", requireOwner, (req,res)=>{ const db=ensureFeatureDB(getDB()); db.meta.featureFlags={...(db.meta.featureFlags||{}),...(req.body.features||{})}; saveDB(db); audit(req.user.uid,'feature_flags','system',db.meta.featureFlags); res.json({ok:true,features:db.meta.featureFlags}); });
-    app.post("/api/admin/backup-encrypted", requireOwner, (req,res)=>{ try{ const raw=Buffer.from(JSON.stringify(getDB())); const iv=crypto.randomBytes(12); const key=crypto.createHash('sha256').update(WEB_SECRET).digest(); const cipher=crypto.createCipheriv('aes-256-gcm',key,iv); const enc=Buffer.concat([cipher.update(raw),cipher.final()]); const tag=cipher.getAuthTag(); const out=Buffer.concat([iv,tag,enc]); const file=path.join(config.DATA_ROOT,`backup_${Date.now()}.enc`); fs.writeFileSync(file,out); audit(req.user.uid,'encrypted_backup','db',{file:path.basename(file)}); res.json({ok:true,file:path.basename(file)}); }catch(e){res.status(500).json({ok:false,error:e.message});} });
-    app.post("/api/admin/backup-schedule", requireOwner, (req,res)=>{ const db=ensureFeatureDB(getDB()); db.meta.backupSchedule={enabled:!!req.body.enabled, intervalHours:Number(req.body.intervalHours||6), keep:Number(req.body.keep||10)}; saveDB(db); audit(req.user.uid,'backup_schedule','db',db.meta.backupSchedule); res.json({ok:true,schedule:db.meta.backupSchedule}); });
-    app.post("/api/admin/backup-restore", requireOwner, (req,res)=>{ try{ const buf=Buffer.from(String(req.body.data||''),'base64'); const iv=buf.subarray(0,12), tag=buf.subarray(12,28), enc=buf.subarray(28); const key=crypto.createHash('sha256').update(WEB_SECRET).digest(); const dec=crypto.createDecipheriv('aes-256-gcm',key,iv); dec.setAuthTag(tag); const raw=Buffer.concat([dec.update(enc),dec.final()]); const parsed=JSON.parse(raw.toString('utf8')); restoreDatabase(parsed); audit(req.user.uid,'backup_restore','db'); res.json({ok:true}); }catch(e){res.status(400).json({ok:false,error:e.message});} });
+    app.get("/api/admin/backups", requireOwner, async (req, res) => {
+        try { res.json({ ok: true, backups: await backupStore.listBackups() }); }
+        catch (e) { res.status(500).json({ ok: false, error: "Could not list backups." }); }
+    });
+    app.post("/api/admin/backup-encrypted", requireOwner, async (req, res) => {
+        try {
+            const db = ensureFeatureDB(getDB());
+            const keep = Number(db.meta.backupSchedule?.keep) || 10;
+            const backup = await backupStore.createBackup(db, WEB_SECRET, { keep });
+            const latest = ensureFeatureDB(getDB());
+            latest.meta.lastBackupAt = backup.createdAt;
+            saveDB(latest);
+            audit(req.user.uid, "encrypted_backup", "db", backup);
+            res.json({ ok: true, ...backup });
+        } catch (e) {
+            res.status(503).json({ ok: false, error: e.message });
+        }
+    });
+    app.post("/api/admin/backup-schedule", requireOwner, (req, res) => {
+        const db = ensureFeatureDB(getDB());
+        const intervalHours = Math.max(1, Math.min(168, Number(req.body.intervalHours) || 6));
+        const keep = Math.max(1, Math.min(100, Number(req.body.keep) || 10));
+        db.meta.backupSchedule = { enabled: !!req.body.enabled, intervalHours, keep };
+        saveDB(db);
+        audit(req.user.uid, "backup_schedule", "db", db.meta.backupSchedule);
+        res.json({ ok: true, schedule: db.meta.backupSchedule });
+    });
+    app.post("/api/admin/backup-restore", requireOwner, async (req, res) => {
+        try {
+            let encrypted;
+            if (req.body?.backupId) encrypted = await backupStore.readBackup(req.body.backupId);
+            else encrypted = Buffer.from(String(req.body?.data || ""), "base64");
+            const parsed = backupStore.decryptDatabase(encrypted, WEB_SECRET);
+            parsed.meta = parsed.meta && typeof parsed.meta === "object" ? parsed.meta : {};
+            parsed.meta.authSecret = AUTH_SECRET;
+            for (const row of deviceSessions.values()) for (const session of row) revokeSid(session?.sid);
+            deviceSessions.clear();
+            restoreDatabase(parsed);
+            const restored = ensureFeatureDB(getDB());
+            for (const [uid, rows] of Object.entries(restored.meta.webSessions || {})) {
+                const effective = resolveEffectiveUid(restored, uid) || Number(uid);
+                if (effective && Array.isArray(rows)) deviceSessions.set(effective, rows);
+            }
+            saveDB(restored);
+            audit(req.user.uid, "backup_restore", "db");
+            res.json({ ok: true });
+        } catch (e) {
+            res.status(400).json({ ok: false, error: "Backup restore failed. Verify the backup and signing key." });
+        }
+    });
+
+    let backupRunning = false;
+    async function runScheduledBackup() {
+        if (backupRunning) return;
+        const db = ensureFeatureDB(getDB());
+        const schedule = db.meta.backupSchedule;
+        if (!schedule?.enabled) return;
+        const dueEvery = Math.max(1, Number(schedule.intervalHours) || 6) * 3600000;
+        if (db.meta.lastBackupAt && Date.now() - Date.parse(db.meta.lastBackupAt) < dueEvery) return;
+        backupRunning = true;
+        try {
+            const backup = await backupStore.createBackup(db, WEB_SECRET, { keep: schedule.keep });
+            const latest = ensureFeatureDB(getDB());
+            latest.meta.lastBackupAt = backup.createdAt;
+            saveDB(latest);
+            audit(0, "encrypted_backup_auto", "db", backup);
+        } catch (e) {
+            console.error("[Backup] Scheduled backup failed:", e.message);
+        } finally {
+            backupRunning = false;
+        }
+    }
+    setInterval(() => { runScheduledBackup().catch(() => {}); }, 5 * 60_000).unref();
+    setTimeout(() => { runScheduledBackup().catch(() => {}); }, 60000).unref();
 
     // ── Proxy Pool Management ──
     app.get("/api/admin/proxies", requireAdmin, (req, res) => {
@@ -1334,27 +1734,41 @@ function startServer() {
 
     // ── Notifications System ──
     app.get("/api/admin/notifs/:adminUid", requireAdmin, (req, res) => res.json({ ok: true, notifs: state.notifications }));
-    app.post("/api/admin/notifs/clear", requireAdmin, (req, res) => { state.notifications = []; res.json({ ok: true }); });
+    app.post("/api/admin/notifs/clear", requireAdmin, (req, res) => {
+        state.notifications = [];
+        const db = ensureFeatureDB(getDB());
+        db.meta.notifications = [];
+        saveDB(db);
+        res.json({ ok: true });
+    });
 
     // ── Web ↔ Telegram Support Chat System ──
     app.get("/api/admin/chats/:adminUid", requireAdmin, (req, res) => {
-        const db = getDB();
-        const chatList = Object.keys(state.chats).map(uid => ({
-            uid, 
-            name: db.users[uid]?.name || "Unknown User", 
-            last: state.chats[uid][state.chats[uid].length - 1]
-        })).sort((a,b) => new Date("1970/01/01 " + b.last.ts) - new Date("1970/01/01 " + a.last.ts)); // Sort by newest
+        const db = ensureFeatureDB(getDB());
+        const chatMap = { ...(state.chats || {}), ...(db.meta.supportChats || {}) };
+        const chatList = Object.keys(chatMap).map(uid => ({
+            uid,
+            name: db.users[uid]?.name || "Unknown User",
+            last: chatMap[uid][chatMap[uid].length - 1]
+        })).filter((row) => row.last).sort((a, b) => String(b.last.ts).localeCompare(String(a.last.ts)));
         res.json({ ok: true, chats: chatList });
     });
-    
+
     app.get("/api/admin/chat/:adminUid/:uid", requireAdmin, (req, res) => {
-        res.json({ ok: true, history: state.chats[req.params.uid] || [] });
+        const db = ensureFeatureDB(getDB());
+        res.json({ ok: true, history: db.meta.supportChats[req.params.uid] || state.chats[req.params.uid] || [] });
     });
-    
+
     app.post("/api/admin/chat/send", requireAdmin, async (req, res) => {
-        const { targetUid, text } = req.body;
-        if (!state.chats[targetUid]) state.chats[targetUid] = [];
-        state.chats[targetUid].push({ sender: 'admin', text, ts: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) });
+        const targetUid = String(req.body?.targetUid || "");
+        const text = String(req.body?.text || "").trim().slice(0, 4000);
+        if (!targetUid || !text) return res.status(400).json({ ok: false, error: "Target user and message are required." });
+        const db = ensureFeatureDB(getDB());
+        if (!db.meta.supportChats[targetUid]) db.meta.supportChats[targetUid] = [];
+        db.meta.supportChats[targetUid].push({ sender: "admin", text, ts: new Date().toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" }) });
+        db.meta.supportChats[targetUid] = db.meta.supportChats[targetUid].slice(-200);
+        state.chats[targetUid] = db.meta.supportChats[targetUid];
+        saveDB(db);
         if (state.pushUserNotification) state.pushUserNotification(targetUid, `Support Reply: ${String(text).slice(0, 80)}`, "info");
         res.json({ ok: true });
     });
@@ -1530,6 +1944,7 @@ function startServer() {
         const fn = actions[action];
         if (!fn) return res.status(400).json({ ok: false, error: "Unknown action." });
         fn();
+        if (action === "ban") revokeUserSessions(tUid);
         audit(req.user.uid, `admin_${action}`, tUid, { days: nDays });
         res.json({ ok: true, uid: tUid, username: resolved.user.username || null });
     });
@@ -1550,9 +1965,10 @@ function startServer() {
         res.json({ ok: true, sent });
     });
 
-    app.get("/api/admin/users/:adminUid", requireAdmin, (req, res) => { 
-        const db = getDB(); 
-        res.json({ ok: true, users: db.users, owners: db.owners || [OWNER_ID], admins: db.admins, subs: db.subscribers, vips: db.vips, banned: db.banned || [] }); 
+    app.get("/api/admin/users/:adminUid", requireAdmin, (req, res) => {
+        const db = getDB();
+        const users = Object.fromEntries(Object.entries(db.users || {}).map(([uid, user]) => [uid, safeUserDto(user, false)]));
+        res.json({ ok: true, users, owners: db.owners || [OWNER_ID], admins: db.admins, subs: db.subscribers, vips: db.vips, banned: db.banned || [] });
     });
 
     // ============================================================
@@ -1718,6 +2134,8 @@ function startServer() {
     // ── Safety Fallbacks ──
     app.use((req, res) => res.status(404).json({ ok: false, error: "Route not found." }));
     app.use((err, req, res, next) => {
+        if (err?.type === "entity.parse.failed") return res.status(400).json({ ok: false, error: "Malformed JSON request." });
+        if (err?.type === "entity.too.large") return res.status(413).json({ ok: false, error: "Request body is too large." });
         console.error("API Error:", err);
         res.status(500).json({ ok: false, error: "Internal Server Error" });
     });

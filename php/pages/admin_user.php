@@ -275,11 +275,11 @@ if ($inspectData) {
         <?php endif; ?>
         <div class="crm-kv-row">
           <span class="crm-kv-key">API Keys</span>
-          <span class="crm-kv-val mono"><?= !empty($iu['apiKey']) ? 'Primary Active' : 'No Primary' ?><?= !empty($iu['apiKeys']) ? ' · ' . count($iu['apiKeys']) . ' secondary' : '' ?></span>
+          <span class="crm-kv-val mono"><?= !empty($iu['apiKeyPresent']) ? 'Primary Active' : 'No Primary' ?><?= !empty($iu['apiKeysCount']) ? ' · ' . (int)$iu['apiKeysCount'] . ' secondary' : '' ?></span>
         </div>
         <div class="crm-kv-row">
           <span class="crm-kv-key">Webhook URL</span>
-          <span class="crm-kv-val"><?= !empty($iu['webhookUrl']) ? e((string)$iu['webhookUrl']) : 'Not configured' ?></span>
+          <span class="crm-kv-val"><?= !empty($iu['webhookConfigured']) ? 'Configured' . (!empty($iu['webhookHost']) ? ' · ' . e((string)$iu['webhookHost']) : '') : 'Not configured' ?></span>
         </div>
       </div>
 

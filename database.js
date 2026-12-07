@@ -232,20 +232,8 @@ function repairDB(db) {
     return { db, changed };
 }
 
-// ── Rotating Auto-Backup System (file backend only) ─────────
-// Creates a backup every 6 hours. The 3 most recent backups are kept.
-// With Postgres the DB itself is the durable store, so file rotation is skipped.
-if (!PG_ENABLED) {
-    setInterval(() => {
-        try {
-            if (!fs.existsSync(DB_PATH)) return;
-            if (fs.existsSync(DB_PATH + '.bak2')) fs.copyFileSync(DB_PATH + '.bak2', DB_PATH + '.bak3');
-            if (fs.existsSync(DB_PATH + '.bak1')) fs.copyFileSync(DB_PATH + '.bak1', DB_PATH + '.bak2');
-            fs.copyFileSync(DB_PATH, DB_PATH + '.bak1');
-            console.log("💾 [DB] Rotating Auto-Backup Completed.");
-        } catch(e) { console.error("❌ [DB] Backup Failed:", e.message); }
-    }, 6 * 60 * 60 * 1000);
-}
+// Encrypted, retention-managed backups are handled by backup.js and the
+// owner-controlled scheduler in web_server.js. No plaintext DB copies are made.
 
 // ── Core Read/Write ─────────────────────────────────────────
 let _saveTimer = null, _pendingDB = null;
@@ -343,15 +331,18 @@ function dbBackend() {
 //     job state, proxies.txt mirror — no files needed at all.
 function storageInfo() {
     const volumeMounted = !!String(process.env.RAILWAY_VOLUME_MOUNT_PATH || "").trim();
+    const renderDisk = Object.keys(process.env).some((key) => key.startsWith("RENDER_") && key.includes("DISK"));
+    const explicitDataDir = !!String(process.env.DATA_DIR || "").trim();
     const pgConnected = pgStore.enabled && pgStore.ready;
     const dataRoot = config.DATA_ROOT;
+    const diskDurable = volumeMounted || renderDisk || explicitDataDir || (!config.isRailway && !config.isRender);
     return {
         backend: dbBackend(),          // "postgres" | "file"
         dataRoot,
         volumeMounted,                 // Railway volume env detected
         pgConnected,                   // Postgres connected at boot
-        dataRootDurable: volumeMounted || !config.isRailway,
-        durable: volumeMounted || pgConnected || !config.isRailway,
+        dataRootDurable: diskDurable,
+        durable: diskDurable || pgConnected,
     };
 }
 
@@ -360,7 +351,7 @@ function storageInfo() {
 // persistent layer configured, so an operator notices BEFORE the next
 // redeploy silently wipes users/sessions/force-join/vouchers again.
 function warnStorageIfEphemeral() {
-    if (!config.isRailway) return;
+    if (!config.isRailway && !config.isRender) return;
     const sInfo = storageInfo();
     if (sInfo.durable) {
         console.log(`💾 [DB] Persistent storage OK — Postgres${sInfo.volumeMounted ? " + Volume" : ""}.`);
@@ -372,7 +363,7 @@ function warnStorageIfEphemeral() {
     console.warn(bar);
     console.warn(`Backend: ${sInfo.backend} | Data root: ${sInfo.dataRoot} | Volume: not detected | Postgres: not connected`);
     console.warn("");
-    console.warn("Railway's filesystem is ephemeral. Restarts/redeploys currently destroy:");
+    console.warn("The hosted filesystem is ephemeral. Restarts/redeploys currently destroy:");
     console.warn("users + PRO/VIP tiers, vouchers, history, WhatsApp node sessions,");
     console.warn("proxies, job state, proxy file and backups.");
     console.warn("");
@@ -462,6 +453,18 @@ function setWebhook(uid, url) {
     return false;
 }
 
+function ensureWebhookSecret(uid) {
+    const db = getDB();
+    uid = Number(uid);
+    const user = db.users[uid];
+    if (!user) return null;
+    if (!user.webhookSecret) {
+        user.webhookSecret = crypto.randomBytes(24).toString("hex");
+        saveDB(db);
+    }
+    return user.webhookSecret;
+}
+
 // ── Voucher System (Promo Codes) ────────────────────────────
 // Type: 'PRO' or 'VIP'
 function createVoucher(type, days, count = 1, opts = {}) {
@@ -520,9 +523,7 @@ const isOwner = (uid) => {
     if (!n) return false;
     if (n === config.OWNER_ID) return true;
     const db = getDB();
-    if (Array.isArray(db.owners) && db.owners.map(Number).includes(n)) return true;
-    const email = String(db.users?.[n]?.email || "").trim().toLowerCase();
-    return email !== "" && Array.isArray(config.OWNER_EMAILS) && config.OWNER_EMAILS.includes(email);
+    return Array.isArray(db.owners) && db.owners.map(Number).includes(n);
 };
 const isAdmin = (uid) => {
     const n = Number(uid);
@@ -737,9 +738,10 @@ function generateWebPass(uid) {
     const db = getDB();
     uid = parseUid(uid);
     if (!uid || !db.users[uid]) return null;
-    const pass = crypto.randomBytes(4).toString("hex").toUpperCase();
-    db.users[uid].web_pass = hashWebPass(pass);
-    db.users[uid].passwordHash = "";
+    // 96 bits of entropy, stored with the same scrypt format as user-chosen passwords.
+    const pass = crypto.randomBytes(12).toString("base64url");
+    db.users[uid].passwordHash = hashUserPassword(pass);
+    db.users[uid].web_pass = "";
     saveDB(db);
     return pass;
 }
@@ -822,8 +824,8 @@ function registerWebUser({ username, password, name = "", email = "" }) {
     if (!/^[a-zA-Z0-9_.-]{3,32}$/.test(cleanUser)) {
         return { ok: false, error: "Username must be 3-32 characters (letters, numbers, _, ., -)." };
     }
-    if (!password || String(password).length < 6) {
-        return { ok: false, error: "Password must be at least 6 characters." };
+    if (!password || String(password).length < 8) {
+        return { ok: false, error: "Password must be at least 8 characters." };
     }
     if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
         return { ok: false, error: "Invalid email address." };
@@ -877,11 +879,12 @@ function ensureOwnerAccount({ ownerId, username = "admin", password = "", name =
     if (!Array.isArray(db.admins)) db.admins = [];
     if (!db.admins.includes(oid)) db.admins.unshift(oid);
 
-    let generatedPassword = null;
+    const needsBootstrap = !db.users[oid] || (!db.users[oid].passwordHash && !db.users[oid].web_pass);
+    if (needsBootstrap && (!password || String(password).length < 8)) {
+        throw new Error("ADMIN_PASSWORD must be configured with at least 8 characters before the owner account can be initialized.");
+    }
     if (!db.users[oid]) {
-        const initialPass = password && String(password).length >= 4
-            ? String(password)
-            : (generatedPassword = crypto.randomBytes(6).toString("base64url"));
+        const initialPass = String(password);
         db.users[oid] = {
             id: oid,
             username: username || "admin",
@@ -900,39 +903,23 @@ function ensureOwnerAccount({ ownerId, username = "admin", password = "", name =
             lastSeen: new Date().toISOString(),
         };
         saveDB(db);
-    } else if (password && String(password).length >= 4) {
-        db.users[oid].username = username || db.users[oid].username || "admin";
-        db.users[oid].passwordHash = hashUserPassword(String(password));
-        saveDB(db);
     } else if (!db.users[oid].passwordHash && !db.users[oid].web_pass) {
-        generatedPassword = crypto.randomBytes(6).toString("base64url");
-        db.users[oid].passwordHash = hashUserPassword(generatedPassword);
-        if (!db.users[oid].username || db.users[oid].username === "NoUser") {
-            db.users[oid].username = username || "admin";
-        }
+        // Bootstrap only. Never overwrite an owner-chosen password on every deploy.
+        const initialPass = String(password);
+        db.users[oid].username = username || db.users[oid].username || "admin";
+        db.users[oid].passwordHash = hashUserPassword(initialPass);
+        saveDB(db);
     }
 
     if (!Array.isArray(db.owners)) db.owners = [];
     if (!db.owners.includes(oid)) db.owners.push(oid);
-    if (Array.isArray(config.OWNER_EMAILS) && config.OWNER_EMAILS.length > 0) {
-        for (const id of Object.keys(db.users || {})) {
-            const u = db.users[id];
-            const email = String(u?.email || "").trim().toLowerCase();
-            if (email && config.OWNER_EMAILS.includes(email)) {
-                const nId = Number(id);
-                if (!db.owners.includes(nId)) db.owners.push(nId);
-                if (!db.admins.includes(nId)) db.admins.push(nId);
-                if (u.banned) u.banned = false;
-                db.banned = (db.banned || []).filter(b => Number(b) !== nId);
-            }
-        }
-    }
+    // Owner roles are never granted from an unverified email address.
     saveDB(db);
 
     return {
         ownerId: oid,
         username: db.users[oid].username,
-        generatedPassword,
+        generatedPassword: null,
     };
 }
 
@@ -969,7 +956,7 @@ module.exports = {
     isAdmin, isSub, isVIP, isFreeMode, isBanned, isOwner, 
     addAdmin, removeAdmin, addOwner, removeOwner, addSubscriber, removeSubscriber, addVIP, removeVIP, 
     banUser, unbanUser, createVoucher, redeemVoucher, 
-    makeApiKey, generateApiKey, getUidByApiKey, setWebhook, setUserLang, getUserLang,
+    makeApiKey, generateApiKey, getUidByApiKey, setWebhook, ensureWebhookSecret, setUserLang, getUserLang,
     setMaintenance, saveSessionMeta, deleteSessionMeta, generateWebPass, verifyWebPass, getStats,
     ensureUserRow, extendPlanStack, revokePlanDays, openSupport, isSupportOpen, closeSupport,
     hashUserPassword, verifyUserPassword, findUserByLogin, parseUid, resolveEffectiveUid, resolveUser, registerWebUser, changeUserPassword, ensureOwnerAccount,

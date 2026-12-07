@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node tests/pg_store.test.js"
+    "test": "node tests/pg_store.test.js && node tests/remediation.test.js && node tests/critical_findings.test.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.1.0",

@@ -403,7 +403,7 @@ render_hub_start('Verification Infrastructure & Checkers Suite', $ctx, '/');
         <button type="button" class="hub-filter-pill" onclick="showHubCode('php', this)">PHP</button>
       </div>
 
-      <pre id="hub-code-block" class="code-block">curl "https://ws-checker.richxguyy.com/api/v1/check?key=BLAZE-YOUR_32_HEX_KEY&amp;number=919876543210"</pre>
+      <pre id="hub-code-block" class="code-block">curl "https://ws-checker.richxguyy.com/api/v1/check?number=919876543210" -H "Authorization: Bearer BLAZE-YOUR_32_HEX_KEY"</pre>
     </div>
 
     <div class="card">
@@ -519,10 +519,10 @@ function showHubCode(lang, btn) {
   document.querySelectorAll('.hub-code-tabs .hub-filter-pill').forEach(function (p) { p.classList.remove('active'); });
   if (btn) btn.classList.add('active');
   const snippets = {
-    curl: 'curl "https://ws-checker.richxguyy.com/api/v1/check?key=BLAZE-YOUR_32_HEX_KEY&number=919876543210"',
-    node: 'const res = await fetch("https://ws-checker.richxguyy.com/api/v1/check?key=BLAZE-YOUR_32_HEX_KEY&number=919876543210");\nconst data = await res.json();\nconsole.log(data.exists, data.isBusiness, data.category);',
-    py: 'import requests\nr = requests.get("https://ws-checker.richxguyy.com/api/v1/check", params={"key": "BLAZE-YOUR_32_HEX_KEY", "number": "919876543210"})\nprint(r.json())',
-    php: '$json = file_get_contents("https://ws-checker.richxguyy.com/api/v1/check?key=BLAZE-YOUR_32_HEX_KEY&number=919876543210");\n$data = json_decode($json, true);'
+    curl: 'curl "https://ws-checker.richxguyy.com/api/v1/check?number=919876543210" -H "Authorization: Bearer BLAZE-YOUR_32_HEX_KEY"',
+    node: 'const res = await fetch("https://ws-checker.richxguyy.com/api/v1/check?number=919876543210", { headers: { Authorization: "Bearer BLAZE-YOUR_32_HEX_KEY" } });\nconst data = await res.json();\nconsole.log(data.exists, data.isBusiness, data.category);',
+    py: 'import requests\nr = requests.get("https://ws-checker.richxguyy.com/api/v1/check", params={"number": "919876543210"}, headers={"Authorization": "Bearer BLAZE-YOUR_32_HEX_KEY"})\nprint(r.json())',
+    php: '$json = file_get_contents("https://ws-checker.richxguyy.com/api/v1/check?number=919876543210", false, stream_context_create(["http" => ["header" => "Authorization: Bearer BLAZE-YOUR_32_HEX_KEY"]]));\n$data = json_decode($json, true);'
   };
   const pre = document.getElementById('hub-code-block');
   if (pre) pre.textContent = snippets[lang] || snippets.curl;

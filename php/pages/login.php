@@ -11,6 +11,9 @@ $next = (str_starts_with($nextRaw, '/') && !str_starts_with($nextRaw, '//')) ? $
 
 $errorMsg = '';
 $identifierVal = '';
+$challengeRes = api_request('GET', '/api/human-challenge', null, false, 4);
+$challenge = is_array($challengeRes['data']['challenge'] ?? null) ? $challengeRes['data']['challenge'] : [];
+$challengeReady = !empty($challenge['question']) && !empty($challenge['token']);
 
 if (is_post()) {
     $identifierVal = trim((string)($_POST['identifier'] ?? ''));
@@ -22,6 +25,8 @@ if (is_post()) {
         $res = api_request('POST', '/api/login', [
             'identifier' => $identifierVal,
             'password' => $password,
+            'challengeToken' => (string)($_POST['challengeToken'] ?? ''),
+            'challengeAnswer' => (string)($_POST['challengeAnswer'] ?? ''),
         ], true, 10);
 
         if ($res['ok']) {
@@ -77,7 +82,16 @@ render_public_start('Sign In', $ctx, '/login');
           required
         >
       </div>
-      <button type="submit" class="btn btn-primary btn-block" style="margin-top: 6px;">Sign In</button>
+      <?php if ($challengeReady): ?>
+        <input type="hidden" name="challengeToken" value="<?= e($challenge['token']) ?>">
+        <div class="form-group">
+          <label class="form-label" for="login-challenge">Human verification: <?= e($challenge['question']) ?></label>
+          <input class="input" id="login-challenge" name="challengeAnswer" type="text" inputmode="numeric" autocomplete="off" placeholder="Your answer" required>
+        </div>
+      <?php else: ?>
+        <div class="alert alert-error" role="alert">Human verification is temporarily unavailable. Please refresh this page.</div>
+      <?php endif; ?>
+      <button type="submit" class="btn btn-primary btn-block" style="margin-top: 6px;" <?= $challengeReady ? '' : 'disabled' ?>>Sign In</button>
     </form>
 
     <div class="auth-foot">

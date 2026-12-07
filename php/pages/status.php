@@ -144,6 +144,7 @@ if (is_hub_host() || is_status_host()) {
       </div>
     </div>
     <div class="status-head-actions">
+      <a href="<?= e(is_status_host() ? '/status.rss' : status_origin() . '/status.rss') ?>" class="btn btn-secondary btn-sm"><?= icon('rss') ?> RSS</a>
       <button type="button" id="status-refresh-btn" class="btn btn-secondary btn-sm" onclick="refreshStatusLive(true)"><?= icon('refresh') ?> Refresh</button>
       <?php if ($isAdmin): ?>
         <button type="button" class="btn btn-primary btn-sm" onclick="toggleIncDrawer()">Report Incident</button>
@@ -237,6 +238,9 @@ if (is_hub_host() || is_status_host()) {
               <?php if ($latestUpd): ?>
                 <div style="margin-top: 4px;"><?= e((string)($latestUpd['message'] ?? '')) ?></div>
                 <div class="muted" style="font-size: 11.5px; margin-top: 3px;"><?= time_local($latestUpd['ts'] ?? $ai['updatedAt'] ?? null, 'datetime-tz') ?></div>
+                <?php if (in_array('nodes', (array)($ai['components'] ?? []), true)): ?>
+                  <div style="margin-top: 8px;"><a href="<?= e(ws_checker_origin() . '/sessions') ?>" class="btn btn-secondary btn-sm"><?= icon('wifi') ?> Open Sessions</a></div>
+                <?php endif; ?>
               <?php endif; ?>
             </div>
           <?php endforeach; ?>
@@ -284,7 +288,7 @@ if (is_hub_host() || is_status_host()) {
               </div>
               <div class="comp-right">
                 <span id="comp-badge-<?= e($cid) ?>" class="badge <?= e($cMeta['badge']) ?>"><?= e($cMeta['label']) ?></span>
-                <span id="comp-uptime-<?= e($cid) ?>" class="comp-uptime"><?= e($cPct) ?>% uptime</span>
+                <span id="comp-uptime-<?= e($cid) ?>" class="comp-uptime" title="Based on one observation per minute; maintenance is excluded"><?= $cPct === null || $cPct === '' ? 'No samples yet' : e($cPct) . '% observed uptime' ?></span>
               </div>
             </div>
 
