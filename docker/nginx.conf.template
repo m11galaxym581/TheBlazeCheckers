@@ -105,17 +105,6 @@ http {
             proxy_send_timeout 240s;
         }
 
-        location = /status.rss {
-            include /etc/nginx/fastcgi_params;
-            fastcgi_param SCRIPT_FILENAME /app/php/router.php;
-            fastcgi_param SCRIPT_NAME /router.php;
-            fastcgi_param HTTP_X_FORWARDED_PROTO $forwarded_proto;
-            include /etc/nginx/security-headers.conf;
-            add_header Cache-Control "public, max-age=60";
-            fastcgi_read_timeout 15s;
-            fastcgi_pass 127.0.0.1:9000;
-        }
-
         # Full PHP 8.2 MPA Front Controller
         location / {
             include /etc/nginx/fastcgi_params;

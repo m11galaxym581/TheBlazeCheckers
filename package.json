@@ -1,7 +1,7 @@
 {
   "name": "blaze-nxt-pro",
   "version": "2.0.0",
-  "description": "WS CHECKER v2 (WebOnly) \u2014 WhatsApp number checker web dashboard, proxies and admin tools",
+  "description": "WS CHECKER v2 - standalone ws-checker.richxguyy.com application",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
