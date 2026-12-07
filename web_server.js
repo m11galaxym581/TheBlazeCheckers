@@ -500,7 +500,7 @@ function startServer() {
         return (STATUS_RANK[a] ?? 0) >= (STATUS_RANK[b] ?? 0) ? (a || "operational") : (b || "operational");
     }
 
-    function computePlatformHealth(db) {
+    function computePlatformHealth(db, { applyIncidents = true } = {}) {
         const d = ensureFeatureDB(db);
         const sInfo = storageInfo();
         const maint = !!d.meta?.maintenance;
@@ -557,11 +557,13 @@ function startServer() {
             },
         };
 
-        for (const inc of activeIncidents) {
-            const impact = STATUS_RANK[inc.impact] !== undefined ? inc.impact : "degraded_performance";
-            const targets = Array.isArray(inc.components) && inc.components.length ? inc.components : Object.keys(compMap);
-            for (const cid of targets) {
-                if (compMap[cid]) compMap[cid].status = worseStatus(compMap[cid].status, impact);
+        if (applyIncidents) {
+            for (const inc of activeIncidents) {
+                const impact = STATUS_RANK[inc.impact] !== undefined ? inc.impact : "degraded_performance";
+                const targets = Array.isArray(inc.components) && inc.components.length ? inc.components : Object.keys(compMap);
+                for (const cid of targets) {
+                    if (compMap[cid]) compMap[cid].status = worseStatus(compMap[cid].status, impact);
+                }
             }
         }
 
@@ -569,8 +571,10 @@ function startServer() {
         for (const c of Object.values(compMap)) {
             overall = worseStatus(overall, c.status);
         }
-        for (const inc of activeIncidents) {
-            overall = worseStatus(overall, inc.impact || "degraded_performance");
+        if (applyIncidents) {
+            for (const inc of activeIncidents) {
+                overall = worseStatus(overall, inc.impact || "degraded_performance");
+            }
         }
 
         return { d, overall, maint, compMap, activeIncidents };
@@ -608,7 +612,10 @@ function startServer() {
 
     function recordHealthSnapshot() {
         const db0 = ensureFeatureDB(getDB());
-        const health = computePlatformHealth(db0);
+        // Resolve automatic node incidents from the real node state, before
+        // active incidents are overlaid onto component health. Otherwise the
+        // incident's own partial_outage impact prevents it from ever resolving.
+        const health = computePlatformHealth(db0, { applyIncidents: false });
         ensureAutomaticNodeIncident(db0, health);
         const { overall, compMap } = computePlatformHealth(db0);
         const today = new Date().toISOString().slice(0, 10);
