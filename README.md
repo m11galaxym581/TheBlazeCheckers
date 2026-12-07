@@ -1,15 +1,28 @@
-# WS CHECKER — WebOnly
+# The Blaze Checkers
 
 **Version:** `v2.0.0`
 
-**Branch:** `WebOnly`
+**Default branch:** `main`
 
-A self-hosted WhatsApp number-checking dashboard with account management, linked
-WhatsApp nodes, saved lists, resumable jobs, result exports, a REST API, webhooks,
-proxy pooling, support tickets, and owner/admin tools.
+The complete multi-host project for `richxguyy.com`, `ws-checker.richxguyy.com`,
+and `status.richxguyy.com`. It includes the hub landing pages, the WhatsApp
+checking dashboard, the public status portal, shared infrastructure, and all
+backend services.
 
-This branch is the **web-only application**. It does not include the Telegram bot
-or Telegram-specific commands.
+This is a **web-only application**. It does not include the Telegram bot or
+Telegram-specific commands.
+
+## Repository layout
+
+| Branch | Purpose | Primary host |
+| --- | --- | --- |
+| `main` | Complete shared project and all host integrations | `richxguyy.com` |
+| `ws-checker` | Standalone WhatsApp checker application | `ws-checker.richxguyy.com` |
+| `status` | Standalone public status portal and API proxy | `status.richxguyy.com` |
+
+Each subdomain branch is self-contained and can be deployed independently. The
+`status` branch reads live data from the WS Checker API and does not require its
+own database or WhatsApp sessions.
 
 ---
 
@@ -67,8 +80,8 @@ internal health checks are not exposed directly.
 ## Quick start with Docker
 
 ```bash
-git clone --branch WebOnly https://github.com/m11galaxym581/WsCheckerByNXT.git
-cd WsCheckerByNXT
+git clone --branch main https://github.com/m11galaxym581/TheBlazeCheckers.git
+cd TheBlazeCheckers
 cp .env.example .env
 ```
 
@@ -116,7 +129,7 @@ PHP dashboard and production proxy layer.
 
 The repository includes `render.yaml` and a production `Dockerfile`.
 
-1. Create a new Render Blueprint from this repository and select `WebOnly`.
+1. Create a new Render Blueprint from this repository and select `main`.
 2. Set the required environment variables listed below.
 3. Attach a persistent disk and set `DATA_DIR` to its mount path, or configure
    `DATABASE_URL` for PostgreSQL persistence.
