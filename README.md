@@ -1,18 +1,29 @@
-# WS Checker — Standalone Subdomain
+# WS Checker — Standalone WhatsApp Number Checker & Verification API
+
+[![WS Checker — standalone WhatsApp number checker and verification API](https://raw.githubusercontent.com/m11galaxym581/TheBlazeCheckers/ws-checker/assets/seo/theblaze-checkers-social.png)](https://ws-checker.richxguyy.com)
+
+[![Version](https://img.shields.io/badge/version-v2.0.0-10b981)](https://github.com/m11galaxym581/TheBlazeCheckers/releases)
+[![Node.js](https://img.shields.io/badge/node.js-20%2B-339933)](https://nodejs.org/)
+[![Docker](https://img.shields.io/badge/docker-ready-2496ed)](https://www.docker.com/)
+[![PostgreSQL](https://img.shields.io/badge/postgresql-supported-4169E1)](https://www.postgresql.org/)
+[![License](https://img.shields.io/badge/license-see%20COPYRIGHT-lightgrey)](COPYRIGHT.txt)
 
 **Version:** `v2.0.0`
 
 **Branch:** `ws-checker`
 
-**Host:** `ws-checker.richxguyy.com`
+**Host:** [ws-checker.richxguyy.com](https://ws-checker.richxguyy.com)
 
-This branch is the self-contained WhatsApp checking application. It includes the
-account dashboard, WhatsApp node management, checker engine, REST API, webhooks,
-proxy pool, administration tools, and the public status API consumed by the
-separate status portal.
+This branch is the self-contained **WhatsApp number checker** and phone number
+verification application. It includes the account dashboard, WhatsApp node
+management, bulk checker engine, REST API, signed webhooks, proxy pool,
+administration tools, and the public status API consumed by the separate status
+portal.
 
-Hub pages and the rendered status portal are intentionally excluded. `/status`
-and `/status.rss` redirect to `https://status.richxguyy.com`.
+Deploy this branch when you need a standalone WhatsApp checking platform for
+`ws-checker.richxguyy.com`. Hub pages and the rendered status portal are
+intentionally excluded. `/status` and `/status.rss` redirect to
+`https://status.richxguyy.com`.
 
 ## Related branches
 
@@ -218,6 +229,40 @@ curl --fail https://ws-checker.richxguyy.com/api/public-status
 - Rotate API keys that were previously sent in URL query strings.
 - Re-pair WhatsApp nodes from `/sessions` if they report logged out.
 - Keep the same `WEB_SECRET` when restoring older encrypted backups.
+
+## Frequently asked questions
+
+### What does this branch include?
+
+The standalone WhatsApp number checker, bulk verification workflow, private
+WhatsApp nodes, REST API, webhooks, proxy pool, administration tools, and the
+public status API.
+
+### What is intentionally excluded?
+
+The hub landing pages and rendered public status portal. Those are available in
+the `main` and `status` branches.
+
+### Does the WhatsApp API require a PRO/VIP plan?
+
+Yes. The `/api/v1/check` and `/api/v1/batch-check` endpoints require an active
+PRO/VIP subscription and at least one connected WhatsApp node.
+
+### How are API keys authenticated?
+
+API keys are accepted only through `Authorization: Bearer` or `X-API-Key`
+headers. Query-string credentials are rejected.
+
+### Can this branch be deployed independently?
+
+Yes. It has its own Docker image, environment configuration, database, WhatsApp
+sessions, and custom domain.
+
+## Repository SEO and discoverability
+
+The keyword and search-intent map for this branch is documented in
+[`docs/SEO.md`](docs/SEO.md). The complete project overview is available on the
+[`main` branch](https://github.com/m11galaxym581/TheBlazeCheckers/tree/main).
 
 ## License
 
