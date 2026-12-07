@@ -25,6 +25,11 @@ function current_origin(): string
     return (request_is_https() ? 'https' : 'http') . '://' . current_host();
 }
 
+function api_origin(): string
+{
+    return 'https://api.richxguyy.com';
+}
+
 // This branch is deployed only as the standalone status portal.
 function is_hub_host(): bool
 {
