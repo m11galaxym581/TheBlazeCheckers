@@ -201,8 +201,10 @@ function startServer() {
         const ch = humanChallenges.get(payload.id);
         humanChallenges.delete(payload.id); // one-time use
         if (!ch || ch.exp < Date.now()) return false;
-        const ip = req.ip || req.socket.remoteAddress;
-        if (ch.ip && ip && ch.ip !== ip) return false;
+        // Do not bind the challenge to req.ip here. PHP, Nginx, and Cloudflare
+        // can legitimately present different edge/proxy addresses between the
+        // GET that renders the form and the POST that submits it. The token is
+        // already 128-bit random, HMAC-signed, short-lived, and one-time use.
         return String(answer).trim() === ch.answer;
     }
     function loginKey(req, uid) { return `${req.ip || req.socket.remoteAddress}:${uid || "unknown"}`; }

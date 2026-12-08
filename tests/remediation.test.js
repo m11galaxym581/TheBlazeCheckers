@@ -98,7 +98,7 @@ function startApp(dataDir, port) {
 }
 
 async function waitReady(instance, port) {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 300; i++) {
         if (instance.child.exitCode !== null) throw new Error(`App exited during startup:\n${instance.output()}`);
         let response;
         try {

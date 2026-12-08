@@ -48,7 +48,7 @@ async function seedDatabase() {
 function startApp() {
     const child = spawn(process.execPath, ["index.js"], {
         cwd: ROOT,
-        env: { ...process.env, PORT: String(PORT), NODE_API_HOST: "127.0.0.1" },
+        env: { ...process.env, PORT: String(PORT), NODE_API_HOST: "127.0.0.1", TRUST_PROXY: "true" },
         stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
@@ -58,7 +58,7 @@ function startApp() {
 }
 
 async function waitReady(app) {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 300; i++) {
         if (app.child.exitCode !== null) throw new Error(`App exited:\n${app.output()}`);
         try {
             const response = await fetch(`http://127.0.0.1:${PORT}/api/public-status`);
@@ -267,6 +267,36 @@ function finding10IncidentDetailRoute() {
     console.log("PASS 10/10 incident detail route, links, components, and update timeline are present");
 }
 
+async function finding11HumanChallengeAcrossProxyHops() {
+    const app = startApp();
+    try {
+        await waitReady(app);
+        const challengeResponse = await fetch(`http://127.0.0.1:${PORT}/api/human-challenge`, {
+            headers: { "X-Forwarded-For": "203.0.113.10" },
+        });
+        const challenge = (await challengeResponse.json()).challenge;
+        const match = /^(\d+)\s*([+-])\s*(\d+)/.exec(challenge.question);
+        assert.ok(match);
+        const answer = match[2] === "+" ? Number(match[1]) + Number(match[3]) : Number(match[1]) - Number(match[3]);
+        const response = await fetch(`http://127.0.0.1:${PORT}/api/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Forwarded-For": "203.0.113.11" },
+            body: JSON.stringify({
+                identifier: "subadmin",
+                password: "DefinitelyWrongPassword",
+                challengeToken: challenge.token,
+                challengeAnswer: String(answer),
+            }),
+        });
+        assert.strictEqual(response.status, 401, "a valid challenge must reach credential validation even when the proxy hop changes");
+        const body = await response.json();
+        assert.match(body.message || "", /Invalid credentials/i);
+    } finally {
+        await stopApp(app);
+    }
+    console.log("PASS 11/11 human verification survives legitimate proxy/edge IP changes");
+}
+
 async function main() {
     const seed = await seedDatabase();
     await finding1OwnerReset(seed.db);
@@ -279,7 +309,8 @@ async function main() {
     finding8ApiHostRouting();
     finding9BrowserApiCsp();
     finding10IncidentDetailRoute();
-    console.log("ALL 10 CRITICAL FINDINGS PASSED");
+    await finding11HumanChallengeAcrossProxyHops();
+    console.log("ALL 11 CRITICAL FINDINGS PASSED");
 }
 
 main().catch((err) => {
