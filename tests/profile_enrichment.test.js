@@ -144,6 +144,9 @@ async function main() {
     // Safety gate and both browser UIs must use the enriched path by default.
     const whatsapp = fs.readFileSync(path.join(ROOT, "whatsapp.js"), "utf8");
     assert.ok(whatsapp.includes('"executeUSyncQuery"'));
+    const server = fs.readFileSync(path.join(ROOT, "web_server.js"), "utf8");
+    const maintenanceLine = server.split("\n").find((line) => line.includes("const publicDuringMaintenance"));
+    assert.ok(maintenanceLine && maintenanceLine.includes("req.path.includes('/api/human-challenge')"), "human verification must remain available during maintenance");
     const phpUi = fs.readFileSync(path.join(ROOT, "php/assets/checker.js"), "utf8");
     const phpPage = fs.readFileSync(path.join(ROOT, "php/pages/checker.php"), "utf8");
     const legacyUi = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");

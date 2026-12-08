@@ -875,7 +875,7 @@ function startServer() {
     // Maintenance Middleware
     app.use((req, res, next) => {
         const db = getDB();
-        const publicDuringMaintenance = req.path === "/" || req.path === "/login" || req.path === "/signup" || req.path.includes('/api/login') || req.path.includes('/api/register') || req.path.includes('/api/signup') || req.path.includes('/api/status') || req.path.includes('/api/public-status') || req.path.includes('/api/sysinfo') || req.path.includes('/api/whitelabel');
+        const publicDuringMaintenance = req.path === "/" || req.path === "/login" || req.path === "/signup" || req.path.includes('/api/login') || req.path.includes('/api/register') || req.path.includes('/api/signup') || req.path.includes('/api/human-challenge') || req.path.includes('/api/status') || req.path.includes('/api/public-status') || req.path.includes('/api/sysinfo') || req.path.includes('/api/whitelabel');
         if (db.meta?.maintenance && !publicDuringMaintenance && !req.path.includes('/api/admin')) {
             const user = verifyToken(readToken(req));
             if (!user || !db.admins.includes(Number(user.uid))) {
