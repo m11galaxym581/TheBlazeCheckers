@@ -160,6 +160,10 @@ function publicUserProxyDto(proxy, assigned = 0) {
         protocol: proxy.protocol,
         createdAt: proxy.createdAt,
         lastUsedAt: proxy.lastUsedAt || null,
+        lastTestedAt: proxy.lastTestedAt || null,
+        lastTestOk: proxy.lastTestOk === true,
+        lastTestError: proxy.lastTestError || "",
+        testLatencyMs: Number(proxy.testLatencyMs || 0),
         assigned,
         health: {
             success: Number(proxy.health?.success || 0),
@@ -204,7 +208,18 @@ function getUserProxyStatus(uid) {
     };
 }
 
-function addUserProxy(uid, rawUrl, label) {
+function hasUserProxy(uid, rawUrl) {
+    try {
+        const url = normalizeUserProxyUrl(rawUrl);
+        const fingerprint = fingerprintProxyUrl(url);
+        const user = getDB().users?.[Number(uid)];
+        return Array.isArray(user?.proxies) && user.proxies.some(proxy => proxy.fingerprint === fingerprint);
+    } catch (_) {
+        return false;
+    }
+}
+
+function addUserProxy(uid, rawUrl, label, testResult = null) {
     uid = Number(uid);
     if (!userProxyPoolEnabled()) throw proxyError("User proxy pool is disabled by the administrator.", 403);
     const db = ensureProxyDB(getDB());
@@ -232,6 +247,10 @@ function addUserProxy(uid, rawUrl, label) {
         protocol: parsed.protocol,
         createdAt: new Date().toISOString(),
         lastUsedAt: null,
+        lastTestedAt: testResult?.testedAt || null,
+        lastTestOk: testResult?.ok === true,
+        lastTestError: testResult?.ok ? "" : String(testResult?.error || "Proxy was not tested."),
+        testLatencyMs: Number(testResult?.latencyMs || 0),
         health: { success: 0, fail: 0, totalLatency: 0, avgLatency: 0, lastError: "", lastActive: null, cooldownUntil: 0 },
     };
     user.proxies.unshift(proxy);
@@ -391,6 +410,8 @@ module.exports = {
     maskProxy,
     proxyId,
     normalizeUserProxyUrl,
+    isBlockedProxyHost,
+    hasUserProxy,
     encryptUserProxyUrl,
     decryptUserProxyUrl,
     listUserProxies,

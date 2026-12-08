@@ -16,6 +16,7 @@ delete process.env.DATABASE_URL;
 const config = require("../config");
 const database = require("../database");
 const proxyManager = require("../proxy_manager");
+const proxyTester = require("../proxy_tester");
 
 async function main() {
     await database.initDB();
@@ -33,9 +34,14 @@ async function main() {
     const aliceProxy = proxyManager.addUserProxy(
         1001,
         "http://alice-user:super-secret-password@proxy.example.com:8080",
-        "Alice Residential"
+        "Alice Residential",
+        { ok: true, testedAt: "2026-12-08T00:00:00.000Z", latencyMs: 123, error: "" }
     );
     assert.strictEqual(aliceProxy.label, "Alice Residential");
+    assert.strictEqual(aliceProxy.lastTestOk, true);
+    assert.strictEqual(aliceProxy.testLatencyMs, 123);
+    assert.strictEqual(proxyManager.hasUserProxy(1001, "http://alice-user:super-secret-password@proxy.example.com:8080"), true);
+    assert.strictEqual(proxyManager.hasUserProxy(1002, "http://alice-user:super-secret-password@proxy.example.com:8080"), false);
     assert.match(aliceProxy.masked, /proxy\.example\.com:8080/);
     assert.ok(!aliceProxy.masked.includes("super-secret-password"));
     assert.ok(!JSON.stringify(aliceProxy).includes("urlEnc"));
@@ -83,7 +89,17 @@ async function main() {
     assert.strictEqual(proxyManager.getProxyForSession("s_1001_2", 1001), null);
     assert.throws(() => proxyManager.addUserProxy(1001, "http://third.example.com:8080"), /disabled/i);
 
-    console.log("PASS private user proxy encryption, limits, isolation, sticky assignment, and health separation");
+    const localTest = await proxyTester.testProxy("http://127.0.0.1:8080");
+    assert.strictEqual(localTest.ok, false);
+    assert.match(localTest.error, /private|local/i);
+    const invalidTest = await proxyTester.testProxy("not-a-url");
+    assert.strictEqual(invalidTest.ok, false);
+    assert.match(invalidTest.error, /invalid/i);
+    const batchTests = await proxyTester.testProxyBatch(["http://127.0.0.1:8080", "http://192.168.1.10:8080"], { concurrency: 2 });
+    assert.strictEqual(batchTests.length, 2);
+    assert.ok(batchTests.every(item => item.ok === false));
+
+    console.log("PASS private user proxy encryption, limits, isolation, sticky assignment, health separation, and pre-add testing");
     await apiIntegrationTests();
 }
 
@@ -113,13 +129,14 @@ async function loginHttp(port, identifier, password) {
 async function apiIntegrationTests() {
     const apiDir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-user-proxy-api-"));
     const passwordHash = database.hashUserPassword("StrongPass123");
+    const seededProxy = database.getDB().users[1001].proxies[0];
     fs.writeFileSync(path.join(apiDir, "users.json"), JSON.stringify({
         admins: [99900001],
         owners: [99900001],
         subscribers: [],
         vips: [],
         users: {
-            1001: { id: 1001, username: "alice", name: "Alice", passwordHash, banned: false },
+            1001: { id: 1001, username: "alice", name: "Alice", passwordHash, banned: false, proxies: [seededProxy] },
             1002: { id: 1002, username: "bob", name: "Bob", passwordHash, banned: false },
             99900001: { id: 99900001, username: "owner", name: "Owner", passwordHash, banned: false },
         },
@@ -171,13 +188,25 @@ async function apiIntegrationTests() {
         const addResponse = await fetch(`${base}/api/user/proxies`, {
             method: "POST",
             headers: { "Content-Type": "application/json", Cookie: alice.cookie, "X-CSRF-Token": alice.csrf },
-            body: JSON.stringify({ url: "http://alice:secret@alice-proxy.example.com:8080", label: "Alice API Proxy" }),
+            body: JSON.stringify({ url: "http://127.0.0.1:8080", label: "Must Fail Test" }),
         });
         const addText = await addResponse.text();
-        assert.strictEqual(addResponse.status, 200, addText);
-        const added = JSON.parse(addText).proxy;
-        assert.ok(!JSON.stringify(added).includes("secret"));
-        assert.ok(!JSON.stringify(added).includes("urlEnc"));
+        assert.strictEqual(addResponse.status, 400, addText);
+        assert.match(JSON.parse(addText).error, /test failed/i);
+
+        const bulkResponse = await fetch(`${base}/api/user/proxies/bulk`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Cookie: alice.cookie, "X-CSRF-Token": alice.csrf },
+            body: JSON.stringify({ urls: ["http://127.0.0.1:8080", "http://192.168.1.10:8080"] }),
+        });
+        const bulkText = await bulkResponse.text();
+        assert.strictEqual(bulkResponse.status, 200, bulkText);
+        const bulkBody = JSON.parse(bulkText);
+        assert.strictEqual(bulkBody.added, 0);
+        assert.strictEqual(bulkBody.failed, 2);
+        assert.strictEqual(bulkBody.tested, 2);
+
+        const added = seededProxy;
 
         const bobList = await fetch(`${base}/api/user/proxies`, { headers: { Cookie: bob.cookie } });
         const bobBody = await bobList.json();
@@ -194,6 +223,9 @@ async function apiIntegrationTests() {
         const aliceBody = await aliceList.json();
         assert.strictEqual(aliceBody.proxies.length, 1);
         assert.strictEqual(aliceBody.proxies[0].id, added.id);
+        assert.ok(!JSON.stringify(aliceBody.proxies[0]).includes("super-secret-password"));
+        assert.ok(!JSON.stringify(aliceBody.proxies[0]).includes("urlEnc"));
+        assert.strictEqual(aliceBody.proxies[0].lastTestOk, true);
 
         const settingsResponse = await fetch(`${base}/api/admin/user-proxy-settings`, {
             method: "POST",
@@ -207,7 +239,7 @@ async function apiIntegrationTests() {
         assert.strictEqual(settings.total, 1);
         assert.ok(!JSON.stringify(settings).includes("alice-proxy.example.com"));
 
-        console.log("PASS private proxy HTTP APIs enforce authentication, CSRF, owner-only settings, and cross-user isolation");
+        console.log("PASS private proxy HTTP APIs enforce pre-add testing, bulk failure handling, authentication, CSRF, owner-only settings, and cross-user isolation");
     } finally {
         if (child.exitCode === null) {
             child.kill("SIGTERM");

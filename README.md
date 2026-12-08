@@ -219,7 +219,12 @@ after that secret is changed unless the old secret is retained.
 
 ### Private user proxies
 
-Users add their own HTTP, HTTPS, SOCKS4, or SOCKS5 proxy URLs from `/my-proxies`.
+Users add their own HTTP, HTTPS, SOCKS4, or SOCKS5 proxy URLs from `/my-proxies`
+individually, by pasting a bulk list, or by uploading a text file. Every proxy
+must pass a live HTTPS connectivity test to `web.whatsapp.com` before it is
+added; failed proxies are never stored. Bulk requests test up to 50 URLs with
+bounded concurrency, and only working proxies consume a pool slot.
+
 Credentials are encrypted with AES-256-GCM using `WEB_SECRET` before they are
 stored, and API responses only return masked endpoints. A WhatsApp node can
 only use proxies belonging to its owner; there is no shared-pool fallback and
@@ -624,9 +629,10 @@ and IPv4-mapped private destinations are intentionally blocked.
 ### Proxy is not used
 
 Add a proxy from `/my-proxies`, make sure the owner has enabled
-`USER_PROXY_POOL`, and reconnect the WhatsApp node from `/sessions`. If the user
-has no proxy, the node connects directly. The legacy admin file pool is not used
-as a fallback.
+`USER_PROXY_POOL`, and reconnect the WhatsApp node from `/sessions`. Single,
+bulk, and file additions all run a WhatsApp connectivity test first; a failed
+test means the proxy is not added. If the user has no proxy, the node connects
+directly. The legacy admin file pool is not used as a fallback.
 
 ---
 

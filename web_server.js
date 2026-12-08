@@ -27,6 +27,7 @@ const { runHumanChecker, matchUsyncResults, enrichMatches } = require("./checker
 const { queryProfileBatch, toApiProfile, unEnrichedProfileRow } = require("./profile");
 const state = require("./state");
 const proxyManager = require("./proxy_manager");
+const proxyTester = require("./proxy_tester");
 const pgStore = require("./pg_store");
 const { validateWebhookUrl, safeWebhookFetch, WebhookSafetyError } = require("./webhook_safety");
 const backupStore = require("./backup");
@@ -1388,13 +1389,95 @@ function startServer() {
         res.json({ ok: true, ...proxyManager.getUserProxyStatus(req.user.uid) });
     });
 
-    app.post("/api/user/proxies", requireAuth, (req, res) => {
+    app.post("/api/user/proxies", requireAuth, async (req, res) => {
         try {
-            const proxy = proxyManager.addUserProxy(req.user.uid, req.body?.url, req.body?.label);
-            audit(req.user.uid, "user_proxy_add", proxy.id, { label: proxy.label, protocol: proxy.protocol });
-            res.json({ ok: true, proxy });
+            const pool = proxyManager.getUserProxyStatus(req.user.uid);
+            if (!pool.enabled) return res.status(403).json({ ok: false, error: "User proxy pool is disabled by the administrator." });
+            if (pool.used >= pool.limit) return res.status(409).json({ ok: false, error: `Proxy limit reached (${pool.limit}). Delete an existing proxy first.` });
+            if (proxyManager.hasUserProxy(req.user.uid, req.body?.url)) return res.status(409).json({ ok: false, error: "This proxy is already in your pool." });
+
+            const test = await proxyTester.testProxy(req.body?.url);
+            if (!test.ok) return res.status(400).json({ ok: false, error: `Proxy test failed: ${test.error}`, masked: test.masked, test });
+            const proxy = proxyManager.addUserProxy(req.user.uid, req.body?.url, req.body?.label, test);
+            audit(req.user.uid, "user_proxy_add", proxy.id, { label: proxy.label, protocol: proxy.protocol, tested: true });
+            res.json({ ok: true, proxy, test });
         } catch (err) {
             res.status(err.statusCode || 400).json({ ok: false, error: err.message || "Failed to add proxy." });
+        }
+    });
+
+    app.post("/api/user/proxies/bulk", requireAuth, async (req, res) => {
+        try {
+            const pool = proxyManager.getUserProxyStatus(req.user.uid);
+            if (!pool.enabled) return res.status(403).json({ ok: false, error: "User proxy pool is disabled by the administrator." });
+            const rawList = Array.isArray(req.body?.urls)
+                ? req.body.urls
+                : (Array.isArray(req.body?.proxies) ? req.body.proxies : String(req.body?.urls || req.body?.proxies || "").split(/\r?\n/));
+            const lines = rawList
+                .map(value => String(value ?? "").trim())
+                .filter(value => value && !value.startsWith("#"));
+            if (!lines.length) return res.status(400).json({ ok: false, error: "Provide at least one proxy URL." });
+            if (lines.length > 50) return res.status(400).json({ ok: false, error: "A maximum of 50 proxies can be tested per request." });
+            if (pool.used >= pool.limit) return res.status(409).json({ ok: false, error: `Proxy limit reached (${pool.limit}). Delete an existing proxy first.` });
+
+            const unique = [];
+            const seen = new Set();
+            for (const line of lines) {
+                if (seen.has(line)) continue;
+                seen.add(line);
+                unique.push(line);
+            }
+
+            const results = unique.map((rawUrl, index) => ({ rawUrl, index, ok: false, added: false, skipped: false, error: "" }));
+            const candidates = [];
+            for (const item of results) {
+                if (proxyManager.hasUserProxy(req.user.uid, item.rawUrl)) {
+                    item.skipped = true;
+                    item.error = "Already in your pool.";
+                } else {
+                    candidates.push(item);
+                }
+            }
+
+            const tests = await proxyTester.testProxyBatch(candidates.map(item => item.rawUrl), { concurrency: 8, timeoutMs: 6_000 });
+            tests.forEach((test, index) => Object.assign(candidates[index], test));
+
+            let added = 0;
+            let failed = 0;
+            let skipped = results.filter(item => item.skipped).length;
+            for (const item of results) {
+                if (item.skipped) continue;
+                if (!item.ok) { failed++; continue; }
+                try {
+                    const proxy = proxyManager.addUserProxy(req.user.uid, item.rawUrl, undefined, item);
+                    item.added = true;
+                    item.proxyId = proxy.id;
+                    added++;
+                } catch (err) {
+                    item.error = err.message || "Failed to add tested proxy.";
+                    item.skipped = true;
+                    skipped++;
+                }
+            }
+            if (added > 0) audit(req.user.uid, "user_proxy_bulk_add", "system", { added, failed, skipped });
+            res.json({
+                ok: true,
+                added,
+                failed,
+                skipped,
+                tested: tests.length,
+                results: results.map(item => ({
+                    masked: item.masked || proxyManager.maskProxy(item.rawUrl),
+                    ok: !!item.ok,
+                    added: !!item.added,
+                    skipped: !!item.skipped,
+                    error: item.error || "",
+                    latencyMs: Number(item.latencyMs || 0),
+                    httpStatus: item.httpStatus || null,
+                })),
+            });
+        } catch (err) {
+            res.status(err.statusCode || 400).json({ ok: false, error: err.message || "Bulk proxy test failed." });
         }
     });
 
