@@ -109,8 +109,8 @@ render_app_start('My WhatsApp Proxies', '/my-proxies', $ctx);
       </div>
       <div class="form-group">
         <label class="form-label" for="proxy-url">Proxy URL</label>
-        <input id="proxy-url" name="proxy_url" class="input mono" maxlength="2048" placeholder="http://user:pass@host:port" autocomplete="off" required>
-        <p class="small muted" style="margin: 8px 0 0;">HTTP, HTTPS, SOCKS4 and SOCKS5 are supported. A live WhatsApp connectivity test runs first; credentials are encrypted before storage and never returned to the browser.</p>
+        <input id="proxy-url" name="proxy_url" class="input mono" maxlength="2048" placeholder="http://user:pass@host:port or host:port:user:pass" autocomplete="off" required>
+        <p class="small muted" style="margin: 8px 0 0;">Supported: HTTP, HTTPS, SOCKS4, SOCKS5, <span class="mono">host:port</span>, and <span class="mono">host:port:user:pass</span>. Shorthand defaults to HTTP. A live WhatsApp connectivity test runs first; credentials are encrypted before storage and never returned to the browser.</p>
       </div>
       <button type="submit" class="btn btn-primary btn-block" <?= (!$enabled || $used >= $limit) ? 'disabled' : '' ?>>
         <?= icon('globe') ?> Add Private Proxy
@@ -189,7 +189,7 @@ render_app_start('My WhatsApp Proxies', '/my-proxies', $ctx);
     <input type="hidden" name="action" value="bulk">
     <div class="form-group">
       <label class="form-label" for="proxy-urls">Paste proxy URLs</label>
-      <textarea id="proxy-urls" name="proxy_urls" class="input mono" rows="7" placeholder="http://user:pass@host:port&#10;socks5://user:pass@host:1080" autocomplete="off"></textarea>
+      <textarea id="proxy-urls" name="proxy_urls" class="input mono" rows="7" placeholder="http://user:pass@host:port&#10;host:port:user:pass&#10;socks5://user:pass@host:1080" autocomplete="off"></textarea>
     </div>
     <div class="form-group">
       <label class="form-label" for="proxy-file">Or upload a text file</label>

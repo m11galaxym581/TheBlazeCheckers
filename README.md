@@ -220,10 +220,12 @@ after that secret is changed unless the old secret is retained.
 ### Private user proxies
 
 Users add their own HTTP, HTTPS, SOCKS4, or SOCKS5 proxy URLs from `/my-proxies`
-individually, by pasting a bulk list, or by uploading a text file. Every proxy
-must pass a live HTTPS connectivity test to `web.whatsapp.com` before it is
-added; failed proxies are never stored. Bulk requests test up to 50 URLs with
-bounded concurrency, and only working proxies consume a pool slot.
+individually, by pasting a bulk list, or by uploading a text file. Common
+scheme-less formats are also accepted: `host:port` and `host:port:user:pass`
+(default HTTP). Every proxy must pass a live HTTPS connectivity test to
+`web.whatsapp.com` before it is added; failed proxies are never stored. Bulk
+requests test up to 50 URLs with bounded concurrency, and only working proxies
+consume a pool slot.
 
 Credentials are encrypted with AES-256-GCM using `WEB_SECRET` before they are
 stored, and API responses only return masked endpoints. A WhatsApp node can

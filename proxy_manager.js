@@ -101,11 +101,41 @@ function isBlockedProxyHost(hostname) {
     return false;
 }
 
+function encodeProxyCredential(value) {
+    const raw = String(value || "");
+    try { return encodeURIComponent(decodeURIComponent(raw)); }
+    catch (_) { return encodeURIComponent(raw); }
+}
+
 function normalizeUserProxyUrl(raw) {
     const value = String(raw || "").trim();
     if (!value || value.length > 2048) throw proxyError("Enter a valid proxy URL (maximum 2048 characters).");
+
+    let candidate = value;
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+        // Common proxy-list shorthand: host:port or host:port:user:pass.
+        // Scheme-less entries default to HTTP; SOCKS proxies can use an explicit
+        // socks5://user:pass@host:port URL instead.
+        const parts = value.split(":");
+        if (parts.length !== 2 && parts.length !== 4) {
+            throw proxyError("Invalid proxy format. Use http://host:port, host:port, or host:port:user:pass.");
+        }
+        const host = parts[0].trim();
+        const port = parts[1].trim();
+        if (!host || /[\/\\?#@]/.test(host)) throw proxyError("Invalid proxy hostname.");
+        if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw proxyError("Proxy port must be between 1 and 65535.");
+        if (parts.length === 4) {
+            const username = parts[2].trim();
+            const password = parts[3];
+            if (!username) throw proxyError("Proxy username is required when a password is provided.");
+            candidate = `http://${encodeProxyCredential(username)}:${encodeProxyCredential(password)}@${host}:${port}`;
+        } else {
+            candidate = `http://${host}:${port}`;
+        }
+    }
+
     let url;
-    try { url = new URL(value); }
+    try { url = new URL(candidate); }
     catch (_) { throw proxyError("Invalid proxy URL."); }
     if (!USER_PROXY_PROTOCOLS.has(url.protocol)) throw proxyError("Proxy protocol must be HTTP, HTTPS, SOCKS4, or SOCKS5.");
     if (!url.hostname) throw proxyError("Proxy hostname is required.");

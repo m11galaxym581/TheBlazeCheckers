@@ -29,6 +29,13 @@ async function main() {
     assert.throws(() => proxyManager.addUserProxy(1001, "http://127.0.0.1:8080"), /private|local/i);
     assert.throws(() => proxyManager.addUserProxy(1001, "http://192.168.1.10:8080"), /private|local/i);
     assert.throws(() => proxyManager.addUserProxy(1001, "not-a-url"), /invalid/i);
+    assert.strictEqual(proxyManager.normalizeUserProxyUrl("proxy.example.com:8080"), "http://proxy.example.com:8080/");
+    assert.strictEqual(
+        proxyManager.normalizeUserProxyUrl("proxy.example.com:8080:user:p%40ss"),
+        "http://user:p%40ss@proxy.example.com:8080/"
+    );
+    assert.throws(() => proxyManager.normalizeUserProxyUrl("proxy.example.com:99999"), /port/i);
+    assert.throws(() => proxyManager.normalizeUserProxyUrl("proxy.example.com:8080:user"), /format/i);
 
     config.setDynamicConfig({ USER_PROXY_POOL: true, USER_PROXY_LIMIT: 1 });
     const aliceProxy = proxyManager.addUserProxy(
@@ -42,6 +49,7 @@ async function main() {
     assert.strictEqual(aliceProxy.testLatencyMs, 123);
     assert.strictEqual(proxyManager.hasUserProxy(1001, "http://alice-user:super-secret-password@proxy.example.com:8080"), true);
     assert.strictEqual(proxyManager.hasUserProxy(1002, "http://alice-user:super-secret-password@proxy.example.com:8080"), false);
+    assert.strictEqual(proxyManager.hasUserProxy(1001, "proxy.example.com:8080:alice-user:super-secret-password"), true, "URL and shorthand duplicates must match");
     assert.match(aliceProxy.masked, /proxy\.example\.com:8080/);
     assert.ok(!aliceProxy.masked.includes("super-secret-password"));
     assert.ok(!JSON.stringify(aliceProxy).includes("urlEnc"));
@@ -188,7 +196,7 @@ async function apiIntegrationTests() {
         const addResponse = await fetch(`${base}/api/user/proxies`, {
             method: "POST",
             headers: { "Content-Type": "application/json", Cookie: alice.cookie, "X-CSRF-Token": alice.csrf },
-            body: JSON.stringify({ url: "http://127.0.0.1:8080", label: "Must Fail Test" }),
+            body: JSON.stringify({ url: "127.0.0.1:8080:user:pass", label: "Must Fail Test" }),
         });
         const addText = await addResponse.text();
         assert.strictEqual(addResponse.status, 400, addText);
@@ -197,7 +205,7 @@ async function apiIntegrationTests() {
         const bulkResponse = await fetch(`${base}/api/user/proxies/bulk`, {
             method: "POST",
             headers: { "Content-Type": "application/json", Cookie: alice.cookie, "X-CSRF-Token": alice.csrf },
-            body: JSON.stringify({ urls: ["http://127.0.0.1:8080", "http://192.168.1.10:8080"] }),
+            body: JSON.stringify({ urls: ["127.0.0.1:8080", "192.168.1.10:8080:user:pass"] }),
         });
         const bulkText = await bulkResponse.text();
         assert.strictEqual(bulkResponse.status, 200, bulkText);
