@@ -107,30 +107,210 @@ function encodeProxyCredential(value) {
     catch (_) { return encodeURIComponent(raw); }
 }
 
+function parseProxyHostPort(value) {
+    const text = String(value || "").trim();
+    if (!text) throw proxyError("Proxy hostname and port are required.");
+    let host;
+    let port;
+    if (text.startsWith("[")) {
+        const end = text.indexOf("]");
+        if (end < 0 || !text.slice(end + 1).startsWith(":")) throw proxyError("Invalid proxy hostname or port.");
+        host = text.slice(1, end).trim();
+        port = text.slice(end + 2).trim();
+    } else {
+        const separator = text.lastIndexOf(":");
+        if (separator <= 0) throw proxyError("Proxy port is required.");
+        host = text.slice(0, separator).trim();
+        port = text.slice(separator + 1).trim();
+    }
+    if (!host || /[\/\\?#@\s]/.test(host)) throw proxyError("Invalid proxy hostname.");
+    if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw proxyError("Proxy port must be between 1 and 65535.");
+    return { host, port: String(Number(port)) };
+}
+
+function tryParseProxyHostPort(value) {
+    try { return parseProxyHostPort(value); }
+    catch (_) { return null; }
+}
+
+function parseProxyCredentials(value) {
+    const text = String(value || "").trim();
+    if (!text) return { username: "", password: "" };
+    const separator = text.indexOf(":");
+    if (separator < 0) return { username: text, password: "" };
+    return { username: text.slice(0, separator), password: text.slice(separator + 1) };
+}
+
+function splitProxyDelimited(value, delimiter) {
+    const parts = [];
+    let current = "";
+    let quoted = false;
+    for (let i = 0; i < value.length; i++) {
+        const char = value[i];
+        if (char === '"') {
+            if (quoted && value[i + 1] === '"') {
+                current += '"';
+                i++;
+            } else {
+                quoted = !quoted;
+            }
+        } else if (char === delimiter && !quoted) {
+            parts.push(current.trim());
+            current = "";
+        } else {
+            current += char;
+        }
+    }
+    parts.push(current.trim());
+    return parts;
+}
+
+function buildProxyUrl(protocol, hostPort, credentials = {}) {
+    const { host, port } = parseProxyHostPort(hostPort);
+    const username = String(credentials.username || "").trim();
+    const password = String(credentials.password || "");
+    if (!username && password) throw proxyError("Proxy username is required when a password is provided.");
+    const auth = username ? `${encodeProxyCredential(username)}:${encodeProxyCredential(password)}@` : "";
+    const formattedHost = host.includes(":") ? `[${host}]` : host;
+    return `${protocol}//${auth}${formattedHost}:${port}`;
+}
+
+function parseProxyShorthand(value) {
+    const text = String(value || "").trim();
+    if (!text) return null;
+
+    // Scheme-less standard URL: host:port/ or [IPv6]:port/.
+    const trailingSlash = text.match(/^(\[[^\]]+\]|[^:\/?#@\s]+):(\d{1,5})\/$/);
+    if (trailingSlash) {
+        return { hostPort: `${trailingSlash[1]}:${trailingSlash[2]}`, credentials: { username: "", password: "" } };
+    }
+
+    // Bracketed IPv6: [2001:db8::1]:8080[:user:pass]
+    const ipv6 = text.match(/^(\[[^\]]+\]):(\d{1,5})(?::(.*))?$/);
+    if (ipv6) {
+        return {
+            hostPort: `${ipv6[1]}:${ipv6[2]}`,
+            credentials: ipv6[3] ? parseProxyCredentials(ipv6[3]) : { username: "", password: "" },
+        };
+    }
+
+    // Delimited list rows: host:port|user|pass, host:port,user,pass,
+    // host,port,user,pass, semicolon rows, and tab-separated exports.
+    for (const delimiter of ["|", ",", ";", "\t"]) {
+        if (!text.includes(delimiter)) continue;
+        const parts = splitProxyDelimited(text, delimiter);
+        if (parts.length >= 4 && /^\d{1,5}$/.test(parts[1])) {
+            return { hostPort: `${parts[0]}:${parts[1]}`, credentials: { username: parts[2], password: parts.slice(3).join(delimiter) } };
+        }
+        if (parts.length >= 3 && tryParseProxyHostPort(parts[0])) {
+            return { hostPort: parts[0], credentials: { username: parts[1], password: parts.slice(2).join(delimiter) } };
+        }
+        if (parts.length === 2 && tryParseProxyHostPort(parts[0])) {
+            return { hostPort: parts[0], credentials: parseProxyCredentials(parts[1]) };
+        }
+    }
+
+    // Whitespace-separated rows: host:port user:pass or host:port user pass.
+    const words = text.split(/\s+/);
+    if (words.length >= 2 && words[0].includes(":")) {
+        const credentialText = words.slice(1).join(" ");
+        if (words.length >= 3 && !credentialText.includes(":")) {
+            return { hostPort: words[0], credentials: { username: words[1], password: words.slice(2).join(" ") } };
+        }
+        return { hostPort: words[0], credentials: parseProxyCredentials(credentialText) };
+    }
+
+    // Colon shorthand: host:port, host:port:user, host:port:user:pass.
+    // Additional colons are treated as part of the password.
+    const parts = text.split(":");
+    if (parts.length >= 2) {
+        return {
+            hostPort: `${parts[0]}:${parts[1]}`,
+            credentials: parts.length >= 3
+                ? { username: parts[2], password: parts.slice(3).join(":") }
+                : { username: "", password: "" },
+        };
+    }
+    return null;
+}
+
+function normalizeProxyProtocol(protocol) {
+    const value = String(protocol || "http").toLowerCase().replace(/:$/, "");
+    const aliases = { socks5h: "socks5", socks4a: "socks4" };
+    return `${aliases[value] || value}:`;
+}
+
+function tryBuildProxyShorthandUrl(protocol, value) {
+    try {
+        const shorthand = parseProxyShorthand(value);
+        return shorthand ? buildProxyUrl(protocol, shorthand.hostPort, shorthand.credentials) : null;
+    } catch (_) {
+        return null;
+    }
+}
+
 function normalizeUserProxyUrl(raw) {
-    const value = String(raw || "").trim();
+    let value = String(raw || "").trim();
+    const quotedCsvRow = /^"[^"]*"\s*[,|;\t]/.test(value);
+    if (!quotedCsvRow && value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+        value = value.slice(1, -1).trim();
+    }
     if (!value || value.length > 2048) throw proxyError("Enter a valid proxy URL (maximum 2048 characters).");
 
     let candidate = value;
-    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
-        // Common proxy-list shorthand: host:port or host:port:user:pass.
-        // Scheme-less entries default to HTTP; SOCKS proxies can use an explicit
-        // socks5://user:pass@host:port URL instead.
-        const parts = value.split(":");
-        if (parts.length !== 2 && parts.length !== 4) {
-            throw proxyError("Invalid proxy format. Use http://host:port, host:port, or host:port:user:pass.");
-        }
-        const host = parts[0].trim();
-        const port = parts[1].trim();
-        if (!host || /[\/\\?#@]/.test(host)) throw proxyError("Invalid proxy hostname.");
-        if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw proxyError("Proxy port must be between 1 and 65535.");
-        if (parts.length === 4) {
-            const username = parts[2].trim();
-            const password = parts[3];
-            if (!username) throw proxyError("Proxy username is required when a password is provided.");
-            candidate = `http://${encodeProxyCredential(username)}:${encodeProxyCredential(password)}@${host}:${port}`;
+    const schemeMatch = value.match(/^([a-z][a-z0-9+.-]*):\/\/(.*)$/i);
+    if (schemeMatch) {
+        const protocol = normalizeProxyProtocol(schemeMatch[1]);
+        const rest = schemeMatch[2];
+        const at = rest.lastIndexOf("@");
+        if (at >= 0) {
+            const shorthandUrl = tryBuildProxyShorthandUrl(protocol, rest);
+            const left = rest.slice(0, at);
+            const right = rest.slice(at + 1);
+            if (shorthandUrl) {
+                // Shorthand credentials may themselves contain @.
+                candidate = shorthandUrl;
+            } else if (tryParseProxyHostPort(left) && !tryParseProxyHostPort(right)) {
+                // Non-standard but common: scheme://host:port@user:pass
+                candidate = buildProxyUrl(protocol, left, parseProxyCredentials(right));
+            } else {
+                candidate = `${protocol}//${rest}`;
+            }
         } else {
-            candidate = `http://${host}:${port}`;
+            // Preserve valid standard URLs, including a trailing slash, IPv6,
+            // default ports, and paths/queries that are rejected below. Only
+            // fall back to list shorthand when the direct URL is not valid.
+            let directUrl = null;
+            if (!/\s/.test(rest)) {
+                try {
+                    const parsed = new URL(`${protocol}//${rest}`);
+                    if (parsed.hostname) directUrl = parsed;
+                } catch (_) { /* Try proxy-list shorthand below. */ }
+            }
+            candidate = directUrl ? directUrl.toString() : (tryBuildProxyShorthandUrl(protocol, rest) || `${protocol}//${rest}`);
+        }
+    } else {
+        const at = value.lastIndexOf("@");
+        if (at >= 0) {
+            const shorthandUrl = tryBuildProxyShorthandUrl("http:", value);
+            const left = value.slice(0, at);
+            const right = value.slice(at + 1);
+            if (shorthandUrl) {
+                candidate = shorthandUrl;
+            } else if (tryParseProxyHostPort(left) && !tryParseProxyHostPort(right)) {
+                // host:port@user:pass
+                candidate = buildProxyUrl("http:", left, parseProxyCredentials(right));
+            } else {
+                // user:pass@host:port
+                candidate = `http://${value}`;
+            }
+        } else {
+            const shorthand = parseProxyShorthand(value);
+            if (!shorthand) {
+                throw proxyError("Invalid proxy format. Use a proxy URL, host:port, host:port:user:pass, user:pass@host:port, or a delimited list row.");
+            }
+            // Scheme-less proxy-list entries default to HTTP.
+            candidate = buildProxyUrl("http:", shorthand.hostPort, shorthand.credentials);
         }
     }
 
@@ -142,7 +322,10 @@ function normalizeUserProxyUrl(raw) {
     if (url.pathname && url.pathname !== "/") throw proxyError("Proxy URL must not contain a path.");
     if (url.search || url.hash) throw proxyError("Proxy URL must not contain query parameters or fragments.");
     if (isBlockedProxyHost(url.hostname)) throw proxyError("Local/private proxy addresses are not allowed.");
-    return url.toString();
+    const normalized = url.toString();
+    return url.pathname === "/" && url.protocol !== "http:" && url.protocol !== "https:"
+        ? normalized.replace(/\/$/, "")
+        : normalized;
 }
 
 function userProxyKey(uid) {

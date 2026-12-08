@@ -520,6 +520,7 @@ function startServer() {
             apiKeyCreatedAt: user.apiKeyCreatedAt || null,
             apiKeyExpiry: user.apiKeyExpiry || null,
             apiKeysCount: apiKeys.length,
+            proxiesCount: Array.isArray(user.proxies) ? user.proxies.length : 0,
             webhookConfigured: !!user.webhookUrl,
             webhookHost,
         };
@@ -1410,25 +1411,52 @@ function startServer() {
         try {
             const pool = proxyManager.getUserProxyStatus(req.user.uid);
             if (!pool.enabled) return res.status(403).json({ ok: false, error: "User proxy pool is disabled by the administrator." });
-            const rawList = Array.isArray(req.body?.urls)
-                ? req.body.urls
-                : (Array.isArray(req.body?.proxies) ? req.body.proxies : String(req.body?.urls || req.body?.proxies || "").split(/\r?\n/));
-            const lines = rawList
-                .map(value => String(value ?? "").trim())
-                .filter(value => value && !value.startsWith("#"));
-            if (!lines.length) return res.status(400).json({ ok: false, error: "Provide at least one proxy URL." });
-            if (lines.length > 50) return res.status(400).json({ ok: false, error: "A maximum of 50 proxies can be tested per request." });
+            let rawList;
+            if (Array.isArray(req.body?.urls)) rawList = req.body.urls;
+            else if (Array.isArray(req.body?.proxies)) rawList = req.body.proxies;
+            else {
+                const text = String(req.body?.urls || req.body?.proxies || "").trim();
+                if (text.startsWith("[")) {
+                    try { rawList = JSON.parse(text); }
+                    catch (_) { return res.status(400).json({ ok: false, error: "Invalid JSON proxy list." }); }
+                    if (!Array.isArray(rawList)) return res.status(400).json({ ok: false, error: "JSON proxy list must be an array." });
+                } else {
+                    rawList = text.split(/\r?\n/);
+                }
+            }
+
+            const isHeader = line => /^"?(host|hostname|ip|proxy)(\s+address)?"?\s*[,|;\t]\s*"?port"?\s*[,|;\t]/i.test(line);
+            const items = rawList.map(value => {
+                if (value && typeof value === "object") {
+                    const label = String(value.label || value.name || "").trim();
+                    if (value.url || value.proxy) return { url: String(value.url || value.proxy).trim(), label };
+                    if (value.host) {
+                        const protocol = String(value.protocol || value.scheme || "http").toLowerCase().replace(/:\/*$/, "") + "://";
+                        let host = String(value.host).trim();
+                        if (host.includes(":") && !host.startsWith("[")) host = `[${host}]`;
+                        const port = String(value.port || "").trim();
+                        const username = String(value.username || value.user || "");
+                        const password = String(value.password || value.pass || "");
+                        const encode = part => encodeURIComponent(part);
+                        const auth = username ? `${encode(username)}:${encode(password)}@` : "";
+                        return { url: `${protocol}${auth}${host}:${port}`, label };
+                    }
+                }
+                return { url: String(value ?? "").trim(), label: "" };
+            }).filter(item => item.url && !item.url.startsWith("#") && !isHeader(item.url));
+            if (!items.length) return res.status(400).json({ ok: false, error: "Provide at least one proxy URL." });
+            if (items.length > 50) return res.status(400).json({ ok: false, error: "A maximum of 50 proxies can be tested per request." });
             if (pool.used >= pool.limit) return res.status(409).json({ ok: false, error: `Proxy limit reached (${pool.limit}). Delete an existing proxy first.` });
 
             const unique = [];
             const seen = new Set();
-            for (const line of lines) {
-                if (seen.has(line)) continue;
-                seen.add(line);
-                unique.push(line);
+            for (const item of items) {
+                if (seen.has(item.url)) continue;
+                seen.add(item.url);
+                unique.push(item);
             }
 
-            const results = unique.map((rawUrl, index) => ({ rawUrl, index, ok: false, added: false, skipped: false, error: "" }));
+            const results = unique.map((item, index) => ({ rawUrl: item.url, label: item.label, index, ok: false, added: false, skipped: false, error: "" }));
             const candidates = [];
             for (const item of results) {
                 if (proxyManager.hasUserProxy(req.user.uid, item.rawUrl)) {
@@ -1449,7 +1477,7 @@ function startServer() {
                 if (item.skipped) continue;
                 if (!item.ok) { failed++; continue; }
                 try {
-                    const proxy = proxyManager.addUserProxy(req.user.uid, item.rawUrl, undefined, item);
+                    const proxy = proxyManager.addUserProxy(req.user.uid, item.rawUrl, item.label || undefined, item);
                     item.added = true;
                     item.proxyId = proxy.id;
                     added++;

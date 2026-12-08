@@ -219,13 +219,22 @@ after that secret is changed unless the old secret is retained.
 
 ### Private user proxies
 
-Users add their own HTTP, HTTPS, SOCKS4, or SOCKS5 proxy URLs from `/my-proxies`
-individually, by pasting a bulk list, or by uploading a text file. Common
-scheme-less formats are also accepted: `host:port` and `host:port:user:pass`
-(default HTTP). Every proxy must pass a live HTTPS connectivity test to
-`web.whatsapp.com` before it is added; failed proxies are never stored. Bulk
-requests test up to 50 URLs with bounded concurrency, and only working proxies
-consume a pool slot.
+Users add their own HTTP, HTTPS, SOCKS4, or SOCKS5 proxies from `/my-proxies`
+individually, by pasting a bulk list, or by uploading a TXT, CSV, or JSON file.
+Accepted string formats include standard URLs (with or without a trailing
+slash), bracketed IPv6, `host:port`, `host:port:user:pass`,
+`user:pass@host:port`, `host:port@user:pass`, and pipe/comma/semicolon/tab or
+whitespace-separated rows. Quoted CSV fields are supported, including passwords
+containing delimiters. Scheme-less entries default to HTTP; SOCKS proxies should
+use an explicit `socks5://` URL (`socks5h` and `socks4a` aliases are normalized).
+JSON files may contain an array of strings or objects with `url`, or
+`host/port/username/password/protocol/label` fields.
+
+Every proxy must pass a live HTTPS connectivity test to `web.whatsapp.com`
+before it is added; failed proxies are never stored. Bulk requests test up to
+50 entries with bounded concurrency, and only working proxies consume a pool
+slot. The private pool UI includes search and pagination so large pools remain
+readable.
 
 Credentials are encrypted with AES-256-GCM using `WEB_SECRET` before they are
 stored, and API responses only return masked endpoints. A WhatsApp node can

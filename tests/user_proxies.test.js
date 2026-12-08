@@ -29,13 +29,66 @@ async function main() {
     assert.throws(() => proxyManager.addUserProxy(1001, "http://127.0.0.1:8080"), /private|local/i);
     assert.throws(() => proxyManager.addUserProxy(1001, "http://192.168.1.10:8080"), /private|local/i);
     assert.throws(() => proxyManager.addUserProxy(1001, "not-a-url"), /invalid/i);
-    assert.strictEqual(proxyManager.normalizeUserProxyUrl("proxy.example.com:8080"), "http://proxy.example.com:8080/");
+    const canonical = "http://user:pass@proxy.example.com:8080/";
+    for (const format of [
+        "proxy.example.com:8080:user:pass",
+        "http://proxy.example.com:8080:user:pass",
+        "user:pass@proxy.example.com:8080",
+        "proxy.example.com:8080@user:pass",
+        "proxy.example.com:8080|user|pass",
+        "proxy.example.com:8080,user,pass",
+        "proxy.example.com,8080,user,pass",
+        "\"proxy.example.com\",\"8080\",\"user\",\"pass\"",
+        "proxy.example.com:8080|user:pass",
+        "proxy.example.com:8080;user;pass",
+        "proxy.example.com:8080\tuser\tpass",
+        "proxy.example.com:8080 user:pass",
+        "http://user:pass@proxy.example.com:8080",
+    ]) {
+        assert.strictEqual(proxyManager.normalizeUserProxyUrl(format), canonical, format);
+    }
+    for (const format of [
+        "http://proxy.example.com:8080",
+        "http://proxy.example.com:8080/",
+        "https://proxy.example.com:8080/",
+        "proxy.example.com:8080/",
+    ]) {
+        assert.strictEqual(proxyManager.normalizeUserProxyUrl(format), "http://proxy.example.com:8080/".replace("http:", format.startsWith("https:") ? "https:" : "http:"), format);
+    }
+    assert.strictEqual(proxyManager.normalizeUserProxyUrl("socks5://proxy.example.com:1080/"), "socks5://proxy.example.com:1080");
+    assert.strictEqual(proxyManager.normalizeUserProxyUrl("proxy.example.com:8080/"), "http://proxy.example.com:8080/");
+    assert.strictEqual(
+        proxyManager.normalizeUserProxyUrl("proxy.example.com:8080:user:p@ss"),
+        "http://user:p%40ss@proxy.example.com:8080/"
+    );
+    assert.throws(() => proxyManager.normalizeUserProxyUrl("http://proxy.example.com:8080/path"), /path/i);
+    assert.throws(() => proxyManager.normalizeUserProxyUrl("http://proxy.example.com:8080/?token=secret"), /query/i);
     assert.strictEqual(
         proxyManager.normalizeUserProxyUrl("proxy.example.com:8080:user:p%40ss"),
         "http://user:p%40ss@proxy.example.com:8080/"
     );
+    assert.strictEqual(
+        proxyManager.normalizeUserProxyUrl("proxy.example.com:8080:user:pass:with:colon"),
+        "http://user:pass%3Awith%3Acolon@proxy.example.com:8080/"
+    );
+    assert.strictEqual(
+        proxyManager.normalizeUserProxyUrl("\"proxy.example.com:8080\",\"user\",\"p,ss\""),
+        "http://user:p%2Css@proxy.example.com:8080/"
+    );
+    assert.strictEqual(
+        proxyManager.normalizeUserProxyUrl("proxy.example.com:8080:user:p,ss"),
+        "http://user:p%2Css@proxy.example.com:8080/"
+    );
+    assert.strictEqual(
+        proxyManager.normalizeUserProxyUrl("socks5h://proxy.example.com:1080:user:pass"),
+        "socks5://user:pass@proxy.example.com:1080"
+    );
+    assert.strictEqual(
+        proxyManager.normalizeUserProxyUrl("[2001:4860:4860::8888]:8080:user:pass"),
+        "http://user:pass@[2001:4860:4860::8888]:8080/"
+    );
+    assert.match(proxyManager.normalizeUserProxyUrl("proxy.example.com:8080:user"), /^http:\/\/user@proxy\.example\.com:8080\/$/);
     assert.throws(() => proxyManager.normalizeUserProxyUrl("proxy.example.com:99999"), /port/i);
-    assert.throws(() => proxyManager.normalizeUserProxyUrl("proxy.example.com:8080:user"), /format/i);
 
     config.setDynamicConfig({ USER_PROXY_POOL: true, USER_PROXY_LIMIT: 1 });
     const aliceProxy = proxyManager.addUserProxy(
@@ -214,6 +267,22 @@ async function apiIntegrationTests() {
         assert.strictEqual(bulkBody.failed, 2);
         assert.strictEqual(bulkBody.tested, 2);
 
+        const mixedResponse = await fetch(`${base}/api/user/proxies/bulk`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Cookie: alice.cookie, "X-CSRF-Token": alice.csrf },
+            body: JSON.stringify({ urls: [
+                "\"host\",\"port\",\"username\",\"password\"",
+                { host: "127.0.0.1", port: "8080", username: "user", password: "pass", protocol: "http", label: "JSON invalid" },
+                "127.0.0.1:8080|user|pass",
+            ] }),
+        });
+        const mixedText = await mixedResponse.text();
+        assert.strictEqual(mixedResponse.status, 200, mixedText);
+        const mixedBody = JSON.parse(mixedText);
+        assert.strictEqual(mixedBody.added, 0);
+        assert.strictEqual(mixedBody.failed, 2);
+        assert.strictEqual(mixedBody.tested, 2, "CSV header must be ignored");
+
         const added = seededProxy;
 
         const bobList = await fetch(`${base}/api/user/proxies`, { headers: { Cookie: bob.cookie } });
@@ -247,7 +316,19 @@ async function apiIntegrationTests() {
         assert.strictEqual(settings.total, 1);
         assert.ok(!JSON.stringify(settings).includes("alice-proxy.example.com"));
 
-        console.log("PASS private proxy HTTP APIs enforce pre-add testing, bulk failure handling, authentication, CSRF, owner-only settings, and cross-user isolation");
+        const adminUsers = await fetch(`${base}/api/admin/users/audit`, { headers: { Cookie: owner.cookie } });
+        const adminUsersBody = await adminUsers.json();
+        const aliceAdminDto = Object.values(adminUsersBody.users).find(user => user.username === "alice");
+        assert.strictEqual(aliceAdminDto.proxiesCount, 1);
+        assert.ok(!JSON.stringify(aliceAdminDto).includes("urlEnc"));
+
+        const proxyPage = fs.readFileSync(path.join(ROOT, "php/pages/my_proxies.php"), "utf8");
+        assert.ok(proxyPage.includes("id=\"proxy-search\""));
+        assert.ok(proxyPage.includes("id=\"proxy-page-size\""));
+        assert.ok(proxyPage.includes("data-proxy-row"));
+        assert.ok(proxyPage.includes("json_decode"));
+
+        console.log("PASS private proxy HTTP APIs enforce pre-add testing, bulk/CSV/JSON handling, pagination UI, authentication, CSRF, owner-only settings, and cross-user isolation");
     } finally {
         if (child.exitCode === null) {
             child.kill("SIGTERM");
