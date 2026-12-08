@@ -23,7 +23,8 @@ const {
 } = require("./database");
 
 const { warmupNodes, deleteSession, startSession, requestPairingCode, listUserSessions, listAllSessions } = require("./whatsapp");
-const { runHumanChecker } = require("./checker");
+const { runHumanChecker, matchUsyncResults, enrichMatches } = require("./checker");
+const { queryProfileBatch, toApiProfile, unEnrichedProfileRow } = require("./profile");
 const state = require("./state");
 const proxyManager = require("./proxy_manager");
 const pgStore = require("./pg_store");
@@ -839,14 +840,14 @@ function startServer() {
 
         state.addProcessing(nUid);
         state.initWebState(nUid, numbers.length);
-        runHumanChecker(nUid, numbers, activeSocks, { mode: options.mode || "safe_10k" }).catch((err) => {
+        runHumanChecker(nUid, numbers, activeSocks, { mode: options.mode || "deep" }).catch((err) => {
             console.error("❌ Checker crash:", err);
             state.removeProcessing(nUid);
         });
         return { ok: true, queued: false };
     }
     function enqueueCheckJob(uid, numbers, source = 'web', options = {}) {
-        const job = { id: crypto.randomBytes(8).toString('hex'), uid, numbers, source, mode: options.mode || "safe_10k", status:'Queued', queuedAt:new Date().toISOString() };
+        const job = { id: crypto.randomBytes(8).toString('hex'), uid, numbers, source, mode: options.mode || "deep", status:'Queued', queuedAt:new Date().toISOString() };
         state.jobQueue.push(job);
         if (state.pushUserNotification) state.pushUserNotification(uid, `Job queued: ${numbers.length} numbers`, 'info');
         return job;
@@ -935,34 +936,27 @@ function startServer() {
             const sock = socks[Math.floor(Math.random() * socks.length)];
             const startCall = Date.now();
             
-            const [waRes] = await withDeadline(sock.onWhatsApp(safeNumber), 10000, "Node request timed out.");
-            
+            const [waRes] = await withDeadline(queryProfileBatch(sock, [safeNumber]), 12000, "Node request timed out.");
+
             const latency = Date.now() - startCall;
             if (state.updateNodeHealth) state.updateNodeHealth(sock.user?.id || "node", latency);
             if (state.recordNodeResult) state.recordNodeResult(sock, true, latency);
             recordApiUsage(uid, true);
 
-            let isBiz = false, bizCategory = "N/A", dp = "No DP", about = "N/A";
-            
-            if (waRes?.exists) {
-                // Deep Scraping for API
-                try { 
-                    const biz = await withDeadline(sock.getBusinessProfile(waRes.jid), 4000, "Profile request timed out.");
-                    if(biz) { isBiz = true; bizCategory = biz.category || "N/A"; } 
-                } catch(e){}
-                try { about = (await withDeadline(sock.fetchStatus(waRes.jid), 4000, "Status request timed out."))?.status || "N/A"; } catch(e){}
-                try { dp = await sock.profilePictureUrl(waRes.jid, 'image'); } catch(e){}
+            if (!waRes?.exists) {
+                return res.json({
+                    ok: true,
+                    number: safeNumber,
+                    exists: false,
+                    isBusiness: false,
+                    businessStatus: "not_applicable",
+                    profileEnriched: false,
+                    enrichmentStatus: "not_registered",
+                });
             }
 
-            res.json({ 
-                ok: true, 
-                number: safeNumber, 
-                exists: !!waRes?.exists, 
-                isBusiness: isBiz,
-                category: bizCategory,
-                about: about,
-                dp: dp
-            });
+            const [enriched] = await enrichMatches(sock, [waRes]);
+            res.json({ ok: true, ...toApiProfile(enriched) });
         } catch(e) {
             recordApiUsage(uid, false);
             res.status(e?.message === "Node request timed out." ? 504 : 502).json({ ok: false, error: "Node processing error or timeout." });
@@ -981,23 +975,39 @@ function startServer() {
         if (!safe.length || safe.length !== numbers.length) return res.status(400).json({ ok:false, error:"Every number must contain 7-15 digits." });
         const socks = state.getActiveSocksForUser(uid);
         if (!socks.length) return res.status(503).json({ ok:false, error:"No active WhatsApp nodes available. Please try again later." });
-        const results=[]; let i=0;
+        const results = [];
         const deadline = Date.now() + 210000;
-        async function worker(){
-            while (i < safe.length) {
-                if (Date.now() >= deadline) break;
-                const n=safe[i++]; const sock=socks[i%socks.length];
-                try {
-                    const [r]=await withDeadline(sock.onWhatsApp(n), 8000, "Node request timed out.");
-                    results.push({number:n,exists:!!r?.exists});
-                    if(state.recordNodeResult) state.recordNodeResult(sock,true,0);
-                } catch(e) {
-                    results.push({number:n,error:'timeout/failed'});
-                    if(state.recordNodeResult) state.recordNodeResult(sock,false,0);
+        const sock = socks[0];
+        const enrich = req.body?.enrich !== false;
+        try {
+            const waResults = enrich
+                ? await withDeadline(queryProfileBatch(sock, safe), 30000, "Node request timed out.")
+                : await withDeadline(sock.onWhatsApp(...safe), 30000, "Node request timed out.");
+            const { found, missing } = matchUsyncResults(safe, waResults);
+            const enriched = enrich ? await enrichMatches(sock, found) : found.map((item) => unEnrichedProfileRow(item.num));
+            const byNumber = new Map(enriched.map((row) => [String(row.num || "").replace(/\D/g, ""), toApiProfile(row)]));
+            const missingSet = new Set(missing);
+            for (const number of safe) {
+                if (Date.now() >= deadline && !byNumber.has(number) && !missingSet.has(number)) {
+                    results.push({ number, error: "timeout/failed" });
+                } else if (byNumber.has(number)) {
+                    results.push(byNumber.get(number));
+                } else {
+                    results.push({
+                        number,
+                        exists: false,
+                        isBusiness: false,
+                        businessStatus: "not_applicable",
+                        profileEnriched: false,
+                        enrichmentStatus: "not_registered",
+                    });
                 }
             }
+            if (state.recordNodeResult) state.recordNodeResult(sock, true, 0);
+        } catch (e) {
+            for (const number of safe) results.push({ number, error: "timeout/failed" });
+            if (state.recordNodeResult) state.recordNodeResult(sock, false, 0);
         }
-        await Promise.all(Array.from({length:Math.min(5,safe.length)}, worker));
         recordApiUsage(uid, results.every(r => !r.error));
         res.json({ ok:true, count:results.length, results });
     });
@@ -1405,7 +1415,7 @@ function startServer() {
         if (!Array.isArray(req.body.numbers)) return res.status(400).json({ ok: false, error: "numbers must be an array" });
         const numbers = req.body.numbers.map(n => String(n).replace(/[^0-9]/g, "")).filter(n => n.length >= 7 && n.length <= 15);
         if (!numbers.length) return res.status(400).json({ ok: false, error: "No valid numbers" });
-        const r = startWebCheckJob(uid, numbers, { mode: req.body?.mode || "safe_10k" });
+        const r = startWebCheckJob(uid, numbers, { mode: req.body?.mode || "deep" });
         if (!r.ok) return res.status(r.status || 400).json({ ok: false, error: r.error });
         res.json(r);
     });
@@ -1455,7 +1465,7 @@ function startServer() {
         let job; try { job = JSON.parse(fs.readFileSync(file, "utf8")); } catch (_) {}
         const numbers = (job?.remaining || []).map(n => String(n).replace(/[^0-9]/g, "")).filter(n => n.length >= 7 && n.length <= 15);
         if (!numbers.length) return res.status(400).json({ ok:false, error:"No remaining numbers" });
-        const r = startWebCheckJob(uid, numbers, { mode: job?.mode || req.body?.mode || "safe_10k" });
+        const r = startWebCheckJob(uid, numbers, { mode: job?.mode || req.body?.mode || "deep" });
         if (!r.ok) return res.status(r.status || 400).json({ ok: false, error: r.error });
         res.json({ ok:true, remaining:numbers.length, queued: !!r.queued });
     });

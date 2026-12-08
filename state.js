@@ -43,6 +43,41 @@ const state = {
     processingUsers: new Set(),
     lastResults: {},
     userState: {},
+    // Public contact metadata learned from WhatsApp sync events. Saved
+    // address-book names are intentionally excluded so one tenant's private
+    // contacts can never leak into another tenant's results.
+    contactProfiles: {},
+    rememberContacts(contacts = []) {
+        if (!Array.isArray(contacts)) return;
+        for (const contact of contacts) {
+            if (!contact || !contact.id) continue;
+            const id = String(contact.id);
+            const previous = this.contactProfiles[id] || {};
+            const next = { ...previous };
+            for (const field of ["notify", "verifiedName", "username", "status", "imgUrl"]) {
+                const value = contact[field];
+                if (value !== undefined && value !== null && String(value).trim() !== "") next[field] = value;
+            }
+            next.updatedAt = Date.now();
+            const aliases = [id, contact.lid, contact.phoneNumber].filter(Boolean).map(String);
+            for (const alias of aliases) this.contactProfiles[alias] = { ...next };
+        }
+        // Keep the cache bounded for long-running multi-tenant processes.
+        if (Object.keys(this.contactProfiles).length > 25000) {
+            const keys = Object.keys(this.contactProfiles).slice(0, 1000);
+            for (const key of keys) delete this.contactProfiles[key];
+        }
+    },
+    getContactProfile(jid) {
+        return jid ? this.contactProfiles[String(jid)] || null : null;
+    },
+    linkContactIds(pn, lid) {
+        if (!pn || !lid) return;
+        const profile = this.contactProfiles[String(pn)] || this.contactProfiles[String(lid)];
+        if (!profile) return;
+        this.contactProfiles[String(pn)] = { ...profile };
+        this.contactProfiles[String(lid)] = { ...profile };
+    },
     APP_INFO: { name: "WS CHECKER", version: "v2.0.0", mode: "web-only" },
 
     // 🔥 Live Node Health & Smart Load-Balancer Metrics 🔥

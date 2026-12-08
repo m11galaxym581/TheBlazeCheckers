@@ -53,7 +53,7 @@ file_get_contents("<?= e($origin) ?>/api/ws/v1/check?number=919999999999", false
   <div class="card-header">
     <div>
       <h2 class="card-title">Batch Verification Endpoint</h2>
-      <p class="card-subtitle">Check multiple numbers in a single authenticated JSON request.</p>
+      <p class="card-subtitle">Check multiple numbers in a single authenticated JSON request. Profile enrichment is enabled by default; add <span class="mono">"enrich": false</span> for registration-only validation.</p>
     </div>
   </div>
   <pre class="code-block">POST <?= e($origin) ?>/api/ws/v1/batch-check

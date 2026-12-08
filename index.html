@@ -1980,7 +1980,7 @@ async function startCheck(){
   const cBtn=document.getElementById('check-btn'); if(cBtn){cBtn.innerHTML=icMark('clock')+' '+'RUNNING...'; cBtn.disabled=true;}
   setDisplay('btn-dl-txt','none'); setDisplay('btn-dl-csv','none'); setDisplay('btn-copy-res','none');
   updateConsole('start',{total:nums.length});
-  try { const r=await apiFetch('/api/start-check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({uid:USER_ID,numbers:nums})}); const d=await r.json(); if(!d.ok){ checking=false; if(cBtn){cBtn.innerHTML=icMark('zap')+' '+langTxt('fire_engine'); cBtn.disabled=false;} updateConsole('clear'); return toast(d.error||'Failed to start check','error'); } if(d.queued){ checking=false; if(cBtn){cBtn.innerHTML=icMark('zap')+' '+langTxt('fire_engine'); cBtn.disabled=false;} toast(`Job queued at position ${d.position}`,'success'); fetchJobs(); return; } } catch(e) { checking=false; if(cBtn){cBtn.innerHTML=icMark('zap')+' '+langTxt('fire_engine'); cBtn.disabled=false;} return toast("Network Error","error"); }
+  try { const r=await apiFetch('/api/start-check',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({uid:USER_ID,numbers:nums,mode:document.getElementById('deep-scan')?.checked===false?'safe_10k':'deep'})}); const d=await r.json(); if(!d.ok){ checking=false; if(cBtn){cBtn.innerHTML=icMark('zap')+' '+langTxt('fire_engine'); cBtn.disabled=false;} updateConsole('clear'); return toast(d.error||'Failed to start check','error'); } if(d.queued){ checking=false; if(cBtn){cBtn.innerHTML=icMark('zap')+' '+langTxt('fire_engine'); cBtn.disabled=false;} toast(`Job queued at position ${d.position}`,'success'); fetchJobs(); return; } } catch(e) { checking=false; if(cBtn){cBtn.innerHTML=icMark('zap')+' '+langTxt('fire_engine'); cBtn.disabled=false;} return toast("Network Error","error"); }
 
   checkInt=setInterval(async()=>{
     if(!checking) return clearInterval(checkInt);
@@ -2013,6 +2013,25 @@ function applyFilter(filter,el){ currentFilter=filter; document.querySelectorAll
 
 function getResultDataset(t){ if(t==='reg') return regNums; if(t==='failed') return failedNums; return unregNums; }
 function resultNum(item){ return typeof item === 'object' ? (item.num||'') : String(item||''); }
+function profileText(value){ const text=value===undefined||value===null?'':String(value).trim(); return text||'Not publicly available'; }
+function profileHasDp(item){ return !!item && typeof item==='object' && (item.dpStatus==='available'||(/^https?:\/\//i.test(item.dp||'')&&item.dp!=='No DP')); }
+function profileHoursText(item){
+    const hours=Array.isArray(item?.bizHours)?item.bizHours:[];
+    return hours.map(h=>{ const day=h.day_of_week||h.day||''; const mode=h.mode||''; if(mode==='specific'&&h.open_time!==undefined&&h.close_time!==undefined)return day+': '+String(h.open_time).padStart(4,'0')+'-'+String(h.close_time).padStart(4,'0'); return [day,mode].filter(Boolean).join(': '); }).join(' | ');
+}
+function profileDetailsHtml(item){
+    if(!item||typeof item!=='object')return '';
+    const lines=[
+        '<b>Name:</b> '+esc(profileText(item.name)),
+        '<b>Username:</b> '+esc(item.username?'@'+item.username:profileText('')),
+        '<b>Bio/Status:</b> '+esc(profileText(item.about))
+    ];
+    if(item.isBiz||item.bizName||item.bizCategory||item.bizEmail||item.bizWebsite||item.bizAddress||item.bizDescription){
+        lines.push('<b>Business:</b> '+esc(profileText(item.bizName)),'<b>Category:</b> '+esc(profileText(item.bizCategory)),'<b>Email:</b> '+esc(profileText(item.bizEmail)),'<b>Website:</b> '+esc(profileText(item.bizWebsite)),'<b>Address:</b> '+esc(profileText(item.bizAddress)),'<b>Description:</b> '+esc(profileText(item.bizDescription)));
+        const hours=profileHoursText(item); if(hours)lines.push('<b>Hours ('+esc(profileText(item.bizHoursTimezone))+'):</b> '+esc(hours));
+    }
+    return '<div style="font-size:10px;color:var(--text2);margin-top:4px;line-height:1.45;">'+lines.join('<br>')+'</div>';
+}
 function copyText(text, okMsg='Copied!'){
     if(!text) return toast('Nothing to copy','error');
     const fallback=()=>{ const ta=document.createElement('textarea'); ta.value=text; ta.style.position='fixed'; ta.style.opacity='0'; document.body.appendChild(ta); ta.select(); try{document.execCommand('copy'); toast(okMsg,'success');}catch(e){toast('Copy failed','error');} ta.remove(); };
@@ -2023,16 +2042,15 @@ function copyNumber(num){ copyText(num, `Copied ${num}`); }
 function showRes(t){
     currentResType=t; let data=getResultDataset(t);
     const q=(getVal('result-search')||'').toLowerCase().trim();
-    if(t==='reg'){ if(currentFilter==='BIZ') data=data.filter(n=>n.isBiz); if(currentFilter==='DP') data=data.filter(n=>n.dp&&n.dp!=='No DP'); }
-    if(q) data=data.filter(n=>`${resultNum(n)} ${n.about||''} ${n.bizCategory||''}`.toLowerCase().includes(q));
+    if(t==='reg'){ if(currentFilter==='BIZ') data=data.filter(n=>n.isBiz); if(currentFilter==='DP') data=data.filter(profileHasDp); }
+    if(q) data=data.filter(n=>`${resultNum(n)} ${n.name||''} ${n.username||''} ${n.about||''} ${n.bizName||''} ${n.bizCategory||''} ${n.bizEmail||''} ${n.bizWebsite||''} ${n.bizAddress||''} ${n.bizDescription||''}`.toLowerCase().includes(q));
     const renderLimit=150, isTruncated=data.length>renderLimit, renderData=data.slice(0,renderLimit);
     const html = renderData.length ? renderData.map((n,i)=>{
         const num = resultNum(n);
-        const about = typeof n === 'object' ? (n.about||'') : '';
         const dp = typeof n === 'object' ? (n.dp||'') : '';
-        const safeDp = /^https?:\/\//i.test(dp) ? escAttr(dp) : '';
+        const safeDp = profileHasDp(n) && /^https?:\/\//i.test(dp) ? escAttr(dp) : '';
         const color = t==='failed' ? 'var(--accent-gold)' : (t==='unreg' ? 'var(--accent3)' : (n.isBiz?'var(--accent-gold)':'var(--accent)'));
-        return `<div class="list-item"><div>${i+1}.</div> <div style="flex:1; margin-left:15px;"><div style="color:${color}; font-weight:bold; font-size:13px;">${esc(num)} ${n.isBiz?'(BIZ)':''}</div><div style="font-size:10px; color:var(--text2); margin-top:3px;">${esc(about.substring(0,60))}</div></div>${safeDp?`<img src="${safeDp}" class="avatar-mini">`:''}<button class="btn-icon copy-mini" title="Copy number" onclick="copyNumber('${escAttr(num)}')">${icMark('copy')}</button></div>`;
+        return `<div class="list-item"><div>${i+1}.</div> <div style="flex:1; margin-left:15px;"><div style="color:${color}; font-weight:bold; font-size:13px;">${esc(num)} ${n.isBiz?'(BIZ)':''}</div>${profileDetailsHtml(n)}</div>${safeDp?`<img src="${safeDp}" class="avatar-mini">`:''}<button class="btn-icon copy-mini" title="Copy number" onclick="copyNumber('${escAttr(num)}')">${icMark('copy')}</button></div>`;
     }).join('') : '<div style="text-align:center; color:var(--text2); margin-top:80px; opacity:0.5;">No results for this filter.</div>';
     setHTML('result-list', html);
     setDisplay('render-limit-msg',isTruncated?'block':'none');
@@ -2057,21 +2075,29 @@ function downloadRes(type){
     if(!regNums.length&&!unregNums.length&&!failedNums.length) return;
     const shouldSort=prefs.sort; let data="",ext="";
     if(type==='csv'){
-        ext="csv"; data="Number,AccountType,Bio/Status,Category,Email,Website,DP_Link\n";
-        regNums.forEach(r=>{data+=`"${r.num||r}","${r.isBiz?'Business':'Normal'}","${(r.about||'N/A').replace(/"/g,'""')}","${(r.bizCategory||'N/A').replace(/"/g,'""')}","${(r.bizEmail||'N/A').replace(/"/g,'""')}","${(r.bizWebsite||'N/A').replace(/"/g,'""')}","${r.dp||'N/A'}"\n`;});
-        unregNums.forEach(u=>{data+=`"${u}","Unregistered","N/A","N/A","N/A","N/A","N/A"\n`;});
-        failedNums.forEach(u=>{data+=`"${u}","Failed/Unknown","N/A","N/A","N/A","N/A","N/A"\n`;});
+        ext="csv";
+        const headers=['Number','AccountType','Name','NameSource','Username','Bio/Status','StatusSetAt','ProfilePicture','ProfilePictureStatus','BusinessName','VerifiedLevel','Category','Email','Website','Websites','Address','Description','BusinessHoursTimezone','BusinessHours','ProfileEnriched'];
+        const clean=v=>'"'+String(v===undefined||v===null||v===''?'Not publicly available':v).replace(/"/g,'""')+'"';
+        data=headers.join(',')+"\n";
+        regNums.forEach(r=>{data+=[clean(r.num||r),clean(r.isBiz?'Business':'Normal'),clean(r.name),clean(r.nameSource),clean(r.username?'@'+r.username:''),clean(r.about),clean(r.statusSetAt),clean(r.dp),clean(r.dpStatus),clean(r.bizName),clean(r.bizVerifiedLevel),clean(r.bizCategory),clean(r.bizEmail),clean(r.bizWebsite),clean((r.bizWebsites||[]).join(' | ')),clean(r.bizAddress),clean(r.bizDescription),clean(r.bizHoursTimezone),clean(profileHoursText(r)),clean(r.profileEnriched?'yes':'no')].join(',')+"\n";});
+        unregNums.forEach(u=>{data+=[clean(resultNum(u)),clean('Unregistered'),...headers.slice(2).map(()=>clean(''))].join(',')+"\n";});
+        failedNums.forEach(u=>{data+=[clean(resultNum(u)),clean('Failed/Unknown'),...headers.slice(2).map(()=>clean(''))].join(',')+"\n";});
     } else {
         ext="txt";
         data="════════════════════════════════════════\n   WS CHECKER v2 — RESULT LOG\n════════════════════════════════════════\n\n";
         data+=`Date        : ${new Date().toLocaleString()}\nTotal       : ${regNums.length+unregNums.length+failedNums.length}\nRegistered  : ${regNums.length}\nUnreg       : ${unregNums.length}\nFailed      : ${failedNums.length}\nDuration    : ${fmtDuration(jobDuration)}\n\n`;
+        const formatRow=r=>{
+            const lines=[(r.num||r)+(r.isBiz?' (BUSINESS)':' (PERSONAL)'),'  Name: '+profileText(r.name),'  Name source: '+profileText(r.nameSource),'  Username: '+(r.username?'@'+r.username:profileText('')),'  Bio/Status: '+profileText(r.about),'  Status set at: '+profileText(r.statusSetAt),'  Profile picture: '+profileText(r.dp),'  Profile picture status: '+profileText(r.dpStatus)];
+            if(r.isBiz||r.bizName||r.bizCategory||r.bizEmail||r.bizWebsite||r.bizAddress||r.bizDescription)lines.push('  Business name: '+profileText(r.bizName),'  Verified level: '+profileText(r.bizVerifiedLevel),'  Category: '+profileText(r.bizCategory),'  Email: '+profileText(r.bizEmail),'  Website: '+profileText(r.bizWebsite),'  Address: '+profileText(r.bizAddress),'  Description: '+profileText(r.bizDescription),'  Hours: '+profileText(profileHoursText(r)));
+            return lines.join('\n');
+        };
         if(shouldSort){
             let sorted={};
-            regNums.forEach(r=>{let n=r.num||r,isB=r.isBiz?" (BUSINESS)":"",bio=r.about?` - Bio: ${r.about.substring(0,30)}`:""; let cc=n.substring(0,3); if(n.startsWith("+91"))cc="+91 (India)";else if(n.startsWith("+1"))cc="+1 (US/CA)";else if(n.startsWith("+44"))cc="+44 (UK)";else cc="Other"; if(!sorted[cc])sorted[cc]=[]; sorted[cc].push(n+isB+bio);});
+            regNums.forEach(r=>{let n=r.num||r,cc=n.startsWith("+91")?"+91 (India)":n.startsWith("+1")?"+1 (US/CA)":n.startsWith("+44")?"+44 (UK)":"Other"; if(!sorted[cc])sorted[cc]=[]; sorted[cc].push(formatRow(r));});
             data+="════════════════════════════════════════\nREGISTERED (SORTED):\n\n";
-            for(let code in sorted){data+=`[ ${code} ] - ${sorted[code].length} numbers\n${sorted[code].join("\n")}\n\n`;}
-        } else { data+="════════════════════════════════════════\nREGISTERED:\n"+(regNums.map(r=>r.isBiz?r.num+" (BUSINESS)":(r.num||r)).join("\n")||"None")+"\n\n"; }
-        data+="════════════════════════════════════════\nUNREGISTERED:\n"+(unregNums.join("\n")||"None")+"\n\nFAILED/UNKNOWN:\n"+(failedNums.join("\n")||"None")+"\n";
+            for(let code in sorted){data+=`[ ${code} ] - ${sorted[code].length} numbers\n${sorted[code].join("\n\n")}\n\n`;}
+        } else { data+="════════════════════════════════════════\nREGISTERED:\n"+(regNums.map(formatRow).join("\n\n")||"None")+"\n\n"; }
+        data+="════════════════════════════════════════\nUNREGISTERED:\n"+(unregNums.map(resultNum).join("\n")||"None")+"\n\nFAILED/UNKNOWN:\n"+(failedNums.map(resultNum).join("\n")||"None")+"\n";
     }
     let blob=new Blob(['\ufeff',data],{type:type==='csv'?'text/csv;charset=utf-8':'text/plain;charset=utf-8'});
     let url=window.URL.createObjectURL(blob);

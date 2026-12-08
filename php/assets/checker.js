@@ -98,6 +98,9 @@
   window.checkerApplyTemplate = function (sel) {
     if (!sel.value) return;
     const opt = sel.options[sel.selectedIndex];
+    const mode = opt.dataset.deep === '1' ? 'deep' : 'safe_10k';
+    const modeSelect = document.getElementById('scan-mode');
+    if (modeSelect) modeSelect.value = mode;
     window.toast('Applied template (' + sel.value + ', deep scan: ' + (opt.dataset.deep === '1' ? 'on' : 'off') + ')', 'info');
   };
 
@@ -183,6 +186,49 @@
     return typeof x === 'object' && x !== null ? String(x.num || '') : String(x || '');
   }
 
+  function profileText(value) {
+    const text = value === undefined || value === null ? '' : String(value).trim();
+    return text || 'Not publicly available';
+  }
+
+  function profileHasDp(item) {
+    if (!item || typeof item !== 'object') return false;
+    return item.dpStatus === 'available' || (/^https?:\/\//i.test(item.dp || '') && item.dp !== 'No DP');
+  }
+
+  function profileHoursText(item) {
+    const hours = Array.isArray(item?.bizHours) ? item.bizHours : [];
+    if (!hours.length) return '';
+    return hours.map(function (h) {
+      const day = h.day_of_week || h.day || '';
+      const mode = h.mode || '';
+      if (mode === 'specific' && h.open_time !== undefined && h.close_time !== undefined) {
+        return day + ': ' + String(h.open_time).padStart(4, '0') + '-' + String(h.close_time).padStart(4, '0');
+      }
+      return [day, mode].filter(Boolean).join(': ');
+    }).join(' | ');
+  }
+
+  function profileDetailsHtml(item) {
+    if (!item || typeof item !== 'object') return '';
+    const lines = [
+      '<b>Name:</b> ' + window.escHtml(profileText(item.name)),
+      '<b>Username:</b> ' + window.escHtml(item.username ? '@' + item.username : profileText('')),
+      '<b>Bio/Status:</b> ' + window.escHtml(profileText(item.about))
+    ];
+    if (item.isBiz || item.bizName || item.bizCategory || item.bizEmail || item.bizWebsite || item.bizAddress || item.bizDescription) {
+      lines.push('<b>Business:</b> ' + window.escHtml(profileText(item.bizName)));
+      lines.push('<b>Category:</b> ' + window.escHtml(profileText(item.bizCategory)));
+      lines.push('<b>Email:</b> ' + window.escHtml(profileText(item.bizEmail)));
+      lines.push('<b>Website:</b> ' + window.escHtml(profileText(item.bizWebsite)));
+      lines.push('<b>Address:</b> ' + window.escHtml(profileText(item.bizAddress)));
+      lines.push('<b>Description:</b> ' + window.escHtml(profileText(item.bizDescription)));
+      const hours = profileHoursText(item);
+      if (hours) lines.push('<b>Hours (' + window.escHtml(profileText(item.bizHoursTimezone)) + '):</b> ' + window.escHtml(hours));
+    }
+    return '<div class="muted small" style="margin-top:4px;line-height:1.45;">' + lines.join('<br>') + '</div>';
+  }
+
   window.checkerSwitchTab = function (tab, btn) {
     activeTab = tab;
     document.querySelectorAll('[data-res-tab]').forEach(function (el) { el.classList.remove('active'); });
@@ -206,12 +252,12 @@
     let list = activeTab === 'reg' ? regNums : (activeTab === 'failed' ? failedNums : unregNums);
     if (activeTab === 'reg') {
       if (activeFilter === 'BIZ') list = list.filter(function (x) { return !!x.isBiz; });
-      if (activeFilter === 'DP') list = list.filter(function (x) { return x.dp && x.dp !== 'No DP'; });
+      if (activeFilter === 'DP') list = list.filter(profileHasDp);
     }
     const q = (document.getElementById('result-search')?.value || '').trim().toLowerCase();
     if (q) {
       list = list.filter(function (x) {
-        const hay = [itemNum(x), x?.about || '', x?.bizCategory || ''].join(' ').toLowerCase();
+        const hay = [itemNum(x), x?.name || '', x?.username || '', x?.about || '', x?.bizName || '', x?.bizCategory || '', x?.bizEmail || '', x?.bizWebsite || '', x?.bizAddress || '', x?.bizDescription || ''].join(' ').toLowerCase();
         return hay.includes(q);
       });
     }
@@ -227,9 +273,8 @@
     box.innerHTML = visible.map(function (item, idx) {
       const num = itemNum(item);
       const isBiz = typeof item === 'object' && !!item.isBiz;
-      const about = typeof item === 'object' ? (item.about || '') : '';
       const dp = typeof item === 'object' ? (item.dp || '') : '';
-      const safeDp = /^https?:\/\//i.test(dp) ? dp : '';
+      const safeDp = profileHasDp(item) && /^https?:\/\//i.test(dp) ? dp : '';
       const badgeClass = activeTab === 'failed' ? 'badge-warning' : (activeTab === 'unreg' ? 'badge-danger' : (isBiz ? 'badge-warning' : 'badge-success'));
       const badgeLabel = activeTab === 'failed' ? 'Failed' : (activeTab === 'unreg' ? 'Unregistered' : (isBiz ? 'Business' : 'Registered'));
 
@@ -239,7 +284,7 @@
           (safeDp ? '<img class="avatar-mini" src="' + window.escHtml(safeDp) + '" alt="">' : '') +
           '<div style="min-width:0;">' +
             '<div class="mono" style="font-weight:600;">' + window.escHtml(num) + ' <span class="badge ' + badgeClass + '">' + badgeLabel + '</span></div>' +
-            (about ? '<div class="muted small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + window.escHtml(about.slice(0, 75)) + '</div>' : '') +
+            profileDetailsHtml(item) +
           '</div>' +
         '</div>' +
         '<button type="button" class="btn btn-ghost btn-sm" onclick="copyText(\'' + window.escHtml(num) + '\', \'Copied ' + window.escHtml(num) + '\')">Copy</button>' +
@@ -310,7 +355,7 @@
     if (checking) return;
     const nums = normalizeNumbers().nums;
     if (!nums.length) return window.toast('Please provide valid phone numbers', 'error');
-    const mode = document.getElementById('scan-mode')?.value || 'safe_10k';
+    const mode = document.getElementById('scan-mode')?.value || 'deep';
 
     startedAt = Date.now();
     liveCounts = null;
@@ -396,20 +441,52 @@
       return window.toast('No results to export yet', 'error');
     }
     if (fmt === 'csv') {
-      let csv = 'Number,AccountType,About,Category,Email,Website,ProfilePicture\n';
+      const headers = ['Number', 'AccountType', 'Name', 'NameSource', 'Username', 'Bio/Status', 'StatusSetAt', 'ProfilePicture', 'ProfilePictureStatus', 'BusinessName', 'VerifiedLevel', 'Category', 'Email', 'Website', 'Websites', 'Address', 'Description', 'BusinessHoursTimezone', 'BusinessHours', 'ProfileEnriched'];
+      const clean = function (v) { return '"' + String(v === undefined || v === null || v === '' ? 'Not publicly available' : v).replace(/"/g, '""') + '"'; };
+      let csv = headers.join(',') + '\n';
       regNums.forEach(function (r) {
-        const clean = function (v) { return '"' + String(v || 'N/A').replace(/"/g, '""') + '"'; };
-        csv += [clean(r.num || r), clean(r.isBiz ? 'Business' : 'Normal'), clean(r.about), clean(r.bizCategory), clean(r.bizEmail), clean(r.bizWebsite), clean(r.dp)].join(',') + '\n';
+        csv += [
+          clean(r.num || r), clean(r.isBiz ? 'Business' : 'Normal'), clean(r.name), clean(r.nameSource),
+          clean(r.username ? '@' + r.username : ''), clean(r.about), clean(r.statusSetAt), clean(r.dp), clean(r.dpStatus),
+          clean(r.bizName), clean(r.bizVerifiedLevel), clean(r.bizCategory), clean(r.bizEmail), clean(r.bizWebsite),
+          clean((r.bizWebsites || []).join(' | ')), clean(r.bizAddress), clean(r.bizDescription), clean(r.bizHoursTimezone),
+          clean(profileHoursText(r)), clean(r.profileEnriched ? 'yes' : 'no')
+        ].join(',') + '\n';
       });
-      unregNums.forEach(function (u) { csv += '"' + itemNum(u) + '","Unregistered","N/A","N/A","N/A","N/A","N/A"\n'; });
-      failedNums.forEach(function (u) { csv += '"' + itemNum(u) + '","Failed","N/A","N/A","N/A","N/A","N/A"\n'; });
+      unregNums.forEach(function (u) { csv += [clean(itemNum(u)), clean('Unregistered'), ...headers.slice(2).map(function () { return clean(''); })].join(',') + '\n'; });
+      failedNums.forEach(function (u) { csv += [clean(itemNum(u)), clean('Failed'), ...headers.slice(2).map(function () { return clean(''); })].join(',') + '\n'; });
       window.downloadFile('WSCheck_' + UID + '_' + Date.now() + '.csv', 'text/csv;charset=utf-8', csv);
     } else {
       let txt = 'WS CHECKER v2 — RESULT REPORT\n';
       txt += 'Date: ' + new Date().toLocaleString() + '\n';
       txt += 'Registered: ' + regNums.length + ' | Unregistered: ' + unregNums.length + ' | Failed: ' + failedNums.length + '\n\n';
-      txt += '--- REGISTERED ---\n' + (regNums.map(function (r) { return (r.num || r) + (r.isBiz ? ' (BUSINESS)' : ''); }).join('\n') || 'None') + '\n\n';
-      txt += '--- UNREGISTERED ---\n' + (unregNums.map(itemNum).join('\n') || 'None') + '\n\n';
+      txt += '--- REGISTERED ---\n';
+      txt += regNums.map(function (r) {
+        const lines = [
+          (r.num || r) + (r.isBiz ? ' (BUSINESS)' : ' (PERSONAL)'),
+          '  Name: ' + profileText(r.name),
+          '  Name source: ' + profileText(r.nameSource),
+          '  Username: ' + (r.username ? '@' + r.username : profileText('')),
+          '  Bio/Status: ' + profileText(r.about),
+          '  Status set at: ' + profileText(r.statusSetAt),
+          '  Profile picture: ' + profileText(r.dp),
+          '  Profile picture status: ' + profileText(r.dpStatus)
+        ];
+        if (r.isBiz || r.bizName || r.bizCategory || r.bizEmail || r.bizWebsite || r.bizAddress || r.bizDescription) {
+          lines.push(
+            '  Business name: ' + profileText(r.bizName),
+            '  Verified level: ' + profileText(r.bizVerifiedLevel),
+            '  Category: ' + profileText(r.bizCategory),
+            '  Email: ' + profileText(r.bizEmail),
+            '  Website: ' + profileText(r.bizWebsite),
+            '  Address: ' + profileText(r.bizAddress),
+            '  Description: ' + profileText(r.bizDescription),
+            '  Hours: ' + profileText(profileHoursText(r))
+          );
+        }
+        return lines.join('\n');
+      }).join('\n\n') || 'None';
+      txt += '\n\n--- UNREGISTERED ---\n' + (unregNums.map(itemNum).join('\n') || 'None') + '\n\n';
       txt += '--- FAILED ---\n' + (failedNums.map(itemNum).join('\n') || 'None') + '\n';
       window.downloadFile('WSCheck_' + UID + '_' + Date.now() + '.txt', 'text/plain;charset=utf-8', txt);
     }

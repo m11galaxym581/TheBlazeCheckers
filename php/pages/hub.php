@@ -80,10 +80,20 @@ render_hub_start('Verification Infrastructure & Checkers Suite', $ctx, '/');
   "ok": true,
   "number": "919876543210",
   "exists": true,
+  "name": "Acme Shop",
+  "nameSource": "verified_business",
+  "username": "acme",
   "isBusiness": true,
+  "businessName": "Acme Shop",
   "category": "Shopping &amp; Retail",
+  "email": "hello@example.com",
+  "website": "https://example.com",
+  "address": "1 Main Street",
+  "description": "A local shop",
   "about": "Verified Business Profile",
-  "dp": "https://pps.whatsapp.net/..."
+  "dp": "https://pps.whatsapp.net/...",
+  "dpStatus": "available",
+  "profileEnriched": true
 }</pre>
           <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 12px; gap: 10px; flex-wrap: wrap;">
             <span class="small muted">Runs on private linked nodes or opt-in pool</span>
@@ -100,12 +110,19 @@ render_hub_start('Verification Infrastructure & Checkers Suite', $ctx, '/');
   "ok": true,
   "count": 2,
   "results": [
-    { "number": "919876543210", "exists": true },
-    { "number": "14155550199", "exists": false }
+    {
+      "number": "919876543210",
+      "exists": true,
+      "name": "Acme Shop",
+      "isBusiness": true,
+      "category": "Shopping &amp; Retail",
+      "profileEnriched": true
+    },
+    { "number": "14155550199", "exists": false, "profileEnriched": false }
   ]
 }</pre>
           <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 12px; gap: 10px; flex-wrap: wrap;">
-            <span class="small muted">5-worker concurrent socket dispatch &amp; auto-dedupe</span>
+            <span class="small muted">Batched USync + bounded public-profile enrichment &amp; auto-dedupe</span>
             <a href="/api-hub" class="btn btn-secondary btn-sm">Read API Docs &rarr;</a>
           </div>
         </div>

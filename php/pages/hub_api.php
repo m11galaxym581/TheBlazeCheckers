@@ -52,10 +52,23 @@ Authorization: Bearer BLAZE-YOUR_KEY
   "ok": true,
   "number": "919876543210",
   "exists": true,
+  "name": "Acme Shop",
+  "nameSource": "verified_business",
+  "username": "acme",
   "isBusiness": true,
+  "businessStatus": "business",
+  "businessName": "Acme Shop",
+  "verifiedName": "Acme Shop",
   "category": "Shopping &amp; Retail",
+  "email": "hello@example.com",
+  "website": "https://example.com",
+  "address": "1 Main Street",
+  "description": "A local shop",
+  "businessHours": { "timezone": "Europe/London", "config": [] },
   "about": "Hey there! I am using WhatsApp.",
-  "dp": "https://..."
+  "dp": "https://...",
+  "dpStatus": "available",
+  "profileEnriched": true
 }</pre>
   </div>
 
@@ -63,7 +76,7 @@ Authorization: Bearer BLAZE-YOUR_KEY
     <div class="card-header">
       <div>
         <h2 class="card-title">2. Batch Number Verification</h2>
-        <p class="card-subtitle"><span class="mono">POST /api/ws/v1/batch-check</span> (up to 100 unique numbers)</p>
+        <p class="card-subtitle"><span class="mono">POST /api/ws/v1/batch-check</span> (up to 100 unique numbers; enrichment is on by default, send <span class="mono">"enrich": false</span> for validation only)</p>
       </div>
       <span class="badge badge-info">POST JSON</span>
     </div>
@@ -80,8 +93,17 @@ Authorization: Bearer BLAZE-YOUR_KEY
   "ok": true,
   "count": 2,
   "results": [
-    { "number": "919876543210", "exists": true },
-    { "number": "14155550199", "exists": false }
+    {
+      "number": "919876543210",
+      "exists": true,
+      "name": "Acme Shop",
+      "isBusiness": true,
+      "category": "Shopping &amp; Retail",
+      "about": "Hey there! I am using WhatsApp.",
+      "dpStatus": "available",
+      "profileEnriched": true
+    },
+    { "number": "14155550199", "exists": false, "profileEnriched": false }
   ]
 }</pre>
   </div>

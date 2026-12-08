@@ -1,5 +1,6 @@
 node_modules/
 .env
+.web_secret
 users.json
 users.json.bak*
 dynamic_config.json

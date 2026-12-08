@@ -112,7 +112,7 @@ function applySafetyGate(sock, sessionId) {
         sock[name] = (...args) => gate.run(sessionId, () => orig.apply(sock, args));
     };
     // Every operation the checker engine can fire through a node.
-    ["onWhatsApp", "getBusinessProfile", "fetchStatus", "profilePictureUrl", "presenceSubscribe"].forEach(wrap);
+    ["onWhatsApp", "executeUSyncQuery", "getBusinessProfile", "fetchStatus", "profilePictureUrl", "presenceSubscribe"].forEach(wrap);
 }
 
 // ── Session directory generator ───────────────────────────────
@@ -206,6 +206,16 @@ async function startSession(sessionId, displayName, requesterInfo, sessionType =
 
         sock.ev.on("creds.update", saveCreds);
 
+        // Learn public names and profile metadata when WhatsApp syncs
+        // contacts or when a contact sends a message. USync does not expose a
+        // personal display name for every number, so this cache fills the gap
+        // without inventing data, storing address-book labels, or persisting
+        // private conversation content.
+        sock.ev.on("contacts.upsert", (contacts) => state.rememberContacts(contacts));
+        sock.ev.on("contacts.update", (contacts) => state.rememberContacts(contacts));
+        sock.ev.on("messaging-history.set", ({ contacts } = {}) => state.rememberContacts(contacts));
+        sock.ev.on("lid-mapping.update", ({ pn, lid } = {}) => state.linkContactIds(pn, lid));
+
         // ── Connection Update ─────────────────────────────────
         sock.ev.on("connection.update", async (update) => {
             const { connection, lastDisconnect } = update;
@@ -291,9 +301,21 @@ async function startSession(sessionId, displayName, requesterInfo, sessionType =
         sock.ev.on("messages.upsert", async ({ messages, type }) => {
             if (type !== "notify") return;
             const msg = messages[0];
-            
-            // Ignore status broadcasts or messages from self
-            if (!msg.message || msg.key.fromMe || msg.key.remoteJid === "status@broadcast") return;
+            if (!msg?.key || msg.key.remoteJid === "status@broadcast") return;
+            const sender = msg.key.participantAlt || msg.key.participant || (!msg.key.fromMe ? msg.key.remoteJid : null);
+            if (sender) {
+                const alt = msg.key.participantAlt || msg.key.remoteJidAlt || null;
+                state.rememberContacts([{
+                    id: sender,
+                    ...(alt && String(sender).endsWith("@lid") ? { phoneNumber: alt } : {}),
+                    ...(alt && String(sender).endsWith("@s.whatsapp.net") ? { lid: alt } : {}),
+                    notify: msg.pushName,
+                    verifiedName: msg.verifiedBizName,
+                }]);
+            }
+
+            // Ignore empty messages or messages from self
+            if (!msg.message || msg.key.fromMe) return;
 
             const liveConfig = config.dynamic;
             if (liveConfig.AUTO_RESPONDER) {

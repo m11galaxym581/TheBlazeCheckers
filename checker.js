@@ -12,6 +12,7 @@ const { chunkArray } = require("./utils");
 const config = require("./config");
 const state = require("./state");
 const { safeWebhookFetch } = require("./webhook_safety");
+const { queryProfileBatch, enrichProfile, unEnrichedProfileRow } = require("./profile");
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const randBetween = (min, max) => min + Math.floor(Math.random() * Math.max(1, max - min + 1));
@@ -63,7 +64,7 @@ function getModeProfile(mode, dynConfig = {}) {
     if (mode === "fast_10k") {
         return {
             mode: "fast_10k",
-            label: "Turbo 10k USync",
+            label: "Turbo 10k USync (Validation Only)",
             batchSize: 35,
             minGapMs: 200,
             maxGapMs: 420,
@@ -75,7 +76,7 @@ function getModeProfile(mode, dynConfig = {}) {
     if (mode === "deep") {
         return {
             mode: "deep",
-            label: "Deep Profile",
+            label: "Deep Profile (Name, Bio, DP & Business)",
             batchSize: 15,
             minGapMs: 400,
             maxGapMs: 750,
@@ -89,7 +90,7 @@ function getModeProfile(mode, dynConfig = {}) {
     const maxGapMs = Math.max(minGapMs + 50, Number(dynConfig.USYNC_GAP_MAX_MS) || 850);
     return {
         mode: "safe_10k",
-        label: "Safe 10k USync",
+        label: "Safe 10k USync (Validation Only)",
         batchSize,
         minGapMs,
         maxGapMs,
@@ -140,7 +141,7 @@ function matchUsyncResults(chunkNumbers, waResults) {
                 break;
             }
         }
-        if (hit) found.push({ num, jid: hit.jid });
+        if (hit) found.push({ num, jid: hit.jid, profile: hit.profile });
         else missing.push(num);
     }
     return { found, missing };
@@ -158,14 +159,17 @@ function isThrottleOrTransient(err) {
     return code === 429 || code === 408 || code === 503 || /rate|overlimit|timeout|closed|connection|stream/i.test(msg);
 }
 
-async function queryUsyncChunkWithRetry(uid, sock, chunkNumbers, timeoutMs = 20000) {
+async function queryUsyncChunkWithRetry(uid, sock, chunkNumbers, timeoutMs = 20000, enrich = false) {
     let attempts = 0;
     while (attempts < 2) {
         attempts++;
         try {
             const started = Date.now();
+            const request = enrich
+                ? queryProfileBatch(sock, chunkNumbers)
+                : sock.onWhatsApp(...chunkNumbers);
             const raw = await Promise.race([
-                sock.onWhatsApp(...chunkNumbers),
+                request,
                 new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), timeoutMs)),
             ]);
             const latency = Date.now() - started;
@@ -195,30 +199,7 @@ async function queryUsyncChunkWithRetry(uid, sock, chunkNumbers, timeoutMs = 200
 async function enrichMatches(sock, matchedList) {
     const out = [];
     for (const chunk of chunkArray(matchedList, 3)) {
-        const rows = await Promise.all(chunk.map(async ({ num, jid }) => {
-            let isBiz = false, about = "N/A", dp = "No DP";
-            let bizCategory = "N/A", bizEmail = "N/A", bizWebsite = "N/A";
-            try {
-                const biz = await sock.getBusinessProfile(jid);
-                if (biz) {
-                    isBiz = true;
-                    if (biz.category) bizCategory = biz.category;
-                    if (biz.email) bizEmail = biz.email;
-                    if (biz.website && biz.website.length) bizWebsite = biz.website[0];
-                }
-            } catch (_) {}
-            try { about = (await sock.fetchStatus(jid))?.status || about; } catch (_) {}
-            try { dp = await sock.profilePictureUrl(jid, "image"); } catch (_) {}
-            return {
-                num: "+" + num,
-                isBiz,
-                about,
-                dp,
-                bizCategory,
-                bizEmail,
-                bizWebsite,
-            };
-        }));
+        const rows = await Promise.all(chunk.map(({ num, jid, profile }) => enrichProfile(sock, { num, jid, profile })));
         out.push(...rows);
         await delay(randBetween(180, 360));
     }
@@ -320,7 +301,7 @@ async function runHumanChecker(uid, numbers, initialSocks = [], options = {}) {
             });
 
             try {
-                const waResults = await queryUsyncChunkWithRetry(uid, sock, slice);
+                const waResults = await queryUsyncChunkWithRetry(uid, sock, slice, 20000, profile.enrich);
                 const { found, missing } = matchUsyncResults(slice, waResults);
 
                 if (profile.enrich && found.length) {
@@ -331,7 +312,7 @@ async function runHumanChecker(uid, numbers, initialSocks = [], options = {}) {
                     }
                 } else {
                     for (const item of found) {
-                        reg.push({ num: "+" + item.num, isBiz: false, about: "N/A", dp: "No DP" });
+                        reg.push(unEnrichedProfileRow(item.num));
                     }
                 }
                 for (const m of missing) unreg.push("+" + m);
@@ -358,9 +339,15 @@ async function runHumanChecker(uid, numbers, initialSocks = [], options = {}) {
                         if (!sub.length) continue;
                         try {
                             await delay(2000);
-                            const subRes = await queryUsyncChunkWithRetry(uid, sock, sub, 15000);
+                            const subRes = await queryUsyncChunkWithRetry(uid, sock, sub, 15000, profile.enrich);
                             const { found, missing } = matchUsyncResults(sub, subRes);
-                            for (const item of found) reg.push({ num: "+" + item.num, isBiz: false, about: "N/A", dp: "No DP" });
+                            if (profile.enrich && found.length) {
+                                const enriched = await enrichMatches(sock, found);
+                                for (const row of enriched) if (row.isBiz) bizCount++;
+                                reg.push(...enriched);
+                            } else {
+                                for (const item of found) reg.push(unEnrichedProfileRow(item.num));
+                            }
                             for (const m of missing) unreg.push("+" + m);
                         } catch (_) {
                             for (const n of sub) failed.push("+" + n);
@@ -459,4 +446,4 @@ async function runHumanChecker(uid, numbers, initialSocks = [], options = {}) {
     }
 }
 
-module.exports = { runHumanChecker, normalizeScanMode, getModeProfile, matchUsyncResults };
+module.exports = { runHumanChecker, normalizeScanMode, getModeProfile, matchUsyncResults, enrichMatches };

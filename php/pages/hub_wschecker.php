@@ -34,7 +34,7 @@ render_hub_start('WS Checker Specs', $ctx, '/tools/ws-checker');
     </div>
     <div class="crm-kv-list">
       <div class="crm-kv-row"><span class="crm-kv-key">Bulk Verification</span><span class="crm-kv-val">Paste or upload <span class="mono">.txt</span>/<span class="mono">.csv</span>, auto-deduplicate, live filter &amp; retry failed</span></div>
-      <div class="crm-kv-row"><span class="crm-kv-key">Deep Profile Metadata</span><span class="crm-kv-val">Checks registration, Business flag, category, About bio &amp; profile DP</span></div>
+      <div class="crm-kv-row"><span class="crm-kv-key">Deep Profile Metadata</span><span class="crm-kv-val">Checks registration, public name/username, bio/status, DP, verified business name, category, email, website, address, description &amp; hours</span></div>
       <div class="crm-kv-row"><span class="crm-kv-key">Session Pairing</span><span class="crm-kv-val">8-digit WhatsApp pairing code inside your isolated <span class="mono">/sessions</span> tab</span></div>
       <div class="crm-kv-row"><span class="crm-kv-key">Resumable Checkpoints</span><span class="crm-kv-val">Job state persisted on server so interrupted runs resume cleanly</span></div>
       <div class="crm-kv-row"><span class="crm-kv-key">Support &amp; Observability</span><span class="crm-kv-val">Built-in Support Ticket Desk + real-time Status monitoring</span></div>

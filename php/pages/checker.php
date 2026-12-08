@@ -95,12 +95,12 @@ render_app_start('Number Checker', '/checker', $ctx);
       <div class="form-group" style="margin-bottom: 14px;">
         <label class="form-label" for="scan-mode">Scan Engine Profile</label>
         <select id="scan-mode" class="select">
-          <option value="safe_10k" selected>Safe 10k USync (1-Session Batched · Recommended)</option>
-          <option value="fast_10k">Turbo 10k USync (Faster Pacing · Higher Risk)</option>
-          <option value="deep">Deep Profile (Biz, Bio &amp; DP · Best &lt; 500)</option>
+          <option value="deep" selected>Deep Profile (Name, Bio, DP &amp; Business · Best &lt; 500)</option>
+          <option value="safe_10k">Safe 10k USync (Validation Only · High Volume)</option>
+          <option value="fast_10k">Turbo 10k USync (Validation Only · Higher Risk)</option>
         </select>
         <div class="small muted" style="margin-top: 6px; line-height: 1.45;">
-          Batched USync checks up to 25 numbers per WhatsApp query with randomized jitter and safety pauses every 1,000 numbers. Use aged sessions and residential proxies for high volume; no client pacing can guarantee zero Meta restrictions.
+          Deep Profile is the default and returns every public field WhatsApp exposes: name when available, username, bio/status, DP, verified business name, category, email, website, address, description, and hours. Personal display names are not public for every number. Safe/Turbo are validation-only modes for high-volume checks.
         </div>
       </div>
 
@@ -174,7 +174,7 @@ render_app_start('Number Checker', '/checker', $ctx);
         </div>
 
         <div class="inline-form" style="margin-bottom: 12px;">
-          <input type="search" id="result-search" class="input" placeholder="Search number, bio, category..." style="flex: 1;" oninput="checkerRenderResults()">
+          <input type="search" id="result-search" class="input" placeholder="Search number, name, username, bio, business..." style="flex: 1;" oninput="checkerRenderResults()">
           <button type="button" class="btn btn-ghost btn-sm" onclick="checkerCopyCurrent()">Copy Tab</button>
           <button type="button" class="btn btn-ghost btn-sm" onclick="checkerRetryFailed()">Retry Failed</button>
         </div>

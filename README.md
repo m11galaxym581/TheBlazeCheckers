@@ -350,11 +350,34 @@ Example response:
   "ok": true,
   "number": "919999999999",
   "exists": true,
+  "name": "Alice",
+  "nameSource": "profile_push_name",
+  "username": "alice",
+  "about": "Available",
+  "statusSetAt": "2026-01-01T00:00:00.000Z",
+  "dp": "https://pps.whatsapp.net/...",
+  "dpStatus": "available",
   "isBusiness": false,
-  "category": "N/A",
-  "about": "N/A",
-  "dp": "No DP"
+  "businessStatus": "not_business",
+  "businessName": "",
+  "verifiedName": "",
+  "verifiedLevel": "",
+  "category": "",
+  "email": "",
+  "website": "",
+  "websites": [],
+  "address": "",
+  "description": "",
+  "businessHours": { "timezone": "", "config": [] },
+  "profileEnriched": true,
+  "enrichmentStatus": "attempted",
+  "enrichedAt": "2026-12-08T03:30:00.000Z"
 }
+```
+
+Profile enrichment is enabled by default. WhatsApp does not expose a personal
+display name, bio, or DP for every number; unavailable fields are returned as
+empty strings/arrays plus an explicit status instead of being fabricated.
 ```
 
 ### Batch check
@@ -366,8 +389,10 @@ curl -X POST "https://api.richxguyy.com/api/ws/v1/batch-check" \
   -d '{"numbers":["919999999999","918888888888"]}'
 ```
 
-Batch requests accept up to 100 numbers. The API requires an active PRO/VIP
-subscription and at least one connected WhatsApp node.
+Batch requests accept up to 100 numbers and enrich profiles by default. Send
+`"enrich": false` for registration-only validation when throughput matters more
+than metadata. The API requires an active PRO/VIP subscription and at least one
+connected WhatsApp node.
 
 The interactive `/docs` page provides live examples for cURL, Node.js, Python,
 and PHP.
