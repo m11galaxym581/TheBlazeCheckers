@@ -66,7 +66,7 @@ if (is_status_host()) {
     if (in_array($path, $hubPaths, true)) {
         redirect(hub_origin() . $path, 302);
     }
-    $wsAppPaths = ['/login', '/signup', '/register', '/dashboard', '/checker', '/sessions', '/lists', '/history', '/profile', '/api', '/docs', '/tickets', '/admin', '/admin-user', '/admin-user/notes', '/admin-user/payments', '/admin-user/scans', '/admin-user/nodes', '/admin-tickets', '/vouchers', '/proxies', '/audit'];
+    $wsAppPaths = ['/login', '/signup', '/register', '/dashboard', '/checker', '/sessions', '/my-proxies', '/lists', '/history', '/profile', '/api', '/docs', '/tickets', '/admin', '/admin-user', '/admin-user/notes', '/admin-user/payments', '/admin-user/scans', '/admin-user/nodes', '/admin-tickets', '/vouchers', '/proxies', '/audit'];
     if (in_array($path, $wsAppPaths, true)) {
         $qs = !empty($_SERVER['QUERY_STRING']) ? ('?' . $_SERVER['QUERY_STRING']) : '';
         redirect(ws_checker_origin() . $path . $qs, 302);
@@ -74,7 +74,7 @@ if (is_status_host()) {
 }
 
 if (is_hub_host()) {
-    $wsAppPaths = ['/login', '/signup', '/register', '/dashboard', '/checker', '/sessions', '/lists', '/history', '/profile', '/api', '/docs', '/tickets', '/admin', '/admin-user', '/admin-user/notes', '/admin-user/payments', '/admin-user/scans', '/admin-user/nodes', '/admin-tickets', '/vouchers', '/proxies', '/audit'];
+    $wsAppPaths = ['/login', '/signup', '/register', '/dashboard', '/checker', '/sessions', '/my-proxies', '/lists', '/history', '/profile', '/api', '/docs', '/tickets', '/admin', '/admin-user', '/admin-user/notes', '/admin-user/payments', '/admin-user/scans', '/admin-user/nodes', '/admin-tickets', '/vouchers', '/proxies', '/audit'];
     if (in_array($path, $wsAppPaths, true)) {
         $qs = !empty($_SERVER['QUERY_STRING']) ? ('?' . $_SERVER['QUERY_STRING']) : '';
         redirect(ws_checker_origin() . $path . $qs, 302);
@@ -93,6 +93,7 @@ $routes = [
     '/dashboard'           => __DIR__ . '/pages/dashboard.php',
     '/checker'             => __DIR__ . '/pages/checker.php',
     '/sessions'            => __DIR__ . '/pages/sessions.php',
+    '/my-proxies'          => __DIR__ . '/pages/my_proxies.php',
     '/history'             => __DIR__ . '/pages/history.php',
     '/lists'               => __DIR__ . '/pages/lists.php',
     '/profile'             => __DIR__ . '/pages/profile.php',

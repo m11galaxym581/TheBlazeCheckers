@@ -58,7 +58,7 @@ own database or WhatsApp sessions.
 - PRO/VIP plans, vouchers, expiry handling, and owner-controlled plan settings
 - Primary and secondary API keys with expiry and revocation
 - Signed outbound webhooks with SSRF and DNS-rebinding protection
-- Public/private proxy pool with sticky node assignment
+- Private per-user proxy pools with encrypted credentials and sticky node assignment
 - Admin console, audit logs, support tickets, maintenance mode, and incident
   management
 - Public status page, sampled component uptime, incident history, and RSS feed
@@ -199,10 +199,10 @@ enabled.
 | `DATABASE_URL` | Recommended | PostgreSQL connection string for durable application data |
 | `PGSSLMODE` | Optional | PostgreSQL TLS mode, commonly `require` |
 | `TRUST_PROXY` | Behind a proxy | Set to `true` when Nginx/Render is the trusted ingress |
-| `WEB_SECRET` | Recommended | Long random secret used for encrypted backups |
+| `WEB_SECRET` | Recommended | Long random secret used for encrypted backups and private proxy credentials |
 | `DASHBOARD_URL` | Optional | Public dashboard URL; auto-detected on Render |
-| `PROXY_FILE` | Optional | Path to a newline-separated proxy list |
-| `PROXY_URL` | Optional | Single proxy URL |
+| `PROXY_FILE` | Optional | Legacy admin-only file pool used for diagnostics; never assigned to user nodes |
+| `PROXY_URL` | Optional | Legacy admin-only single proxy used for diagnostics |
 | `CUSTOM_PAIRING_CODE` | Optional | Eight-character alphanumeric WhatsApp pairing code |
 | `PAIRING_BRAND` | Optional | Brand label shown during pairing |
 | `OWNER_EMAILS` | Optional | Comma-separated owner contact/access addresses |
@@ -217,16 +217,30 @@ If `WEB_SECRET` is omitted, the application creates and persists `.web_secret`
 under `DATA_DIR`. Backups encrypted with an old `WEB_SECRET` cannot be restored
 after that secret is changed unless the old secret is retained.
 
-### Proxy file format
+### Private user proxies
 
-```text
-http://username:password@gateway.provider.com:8000
-http://username-session-node2:password@gateway.provider.com:8000
-socks5://username:password@gateway.provider.com:1080
+Users add their own HTTP, HTTPS, SOCKS4, or SOCKS5 proxy URLs from `/my-proxies`.
+Credentials are encrypted with AES-256-GCM using `WEB_SECRET` before they are
+stored, and API responses only return masked endpoints. A WhatsApp node can
+only use proxies belonging to its owner; there is no shared-pool fallback and
+no cross-user proxy visibility.
+
+Owner-controlled runtime settings in `dynamic_config.json`:
+
+```json
+{
+  "USER_PROXY_POOL": true,
+  "USER_PROXY_LIMIT": 3
+}
 ```
 
-Configure proxy behavior from the dashboard or through `dynamic_config.json`.
-For stable WhatsApp connections, use one sticky residential proxy per node.
+`USER_PROXY_LIMIT` is configurable from 1 to 100. Assignments are sticky per
+node and balanced across that user's available proxies. After changing a pool,
+reconnect the node from `/sessions`. If a user's pool is empty or disabled, the
+node connects directly.
+
+The older `PROXY_FILE` / `PROXY_URL` pool remains available on the admin
+`/proxies` page for diagnostics only and is never assigned to user nodes.
 
 ---
 
@@ -261,6 +275,7 @@ actions.
 /dashboard       Account overview
 /checker         Number checker
 /sessions        WhatsApp nodes and pairing
+/my-proxies      Private WhatsApp proxy pool
 /history         Jobs, results, and exports
 /lists           Saved number lists
 /profile         Profile, API keys, webhooks, and security
@@ -269,7 +284,7 @@ actions.
 /admin           Admin console
 /admin-user      User management
 /vouchers        Voucher manager
-/proxies         Proxy pool
+/proxies         Proxy administration and private-pool limits
 /audit           Audit logs
 /status          Public service status
 /status.rss      Status RSS feed
@@ -608,8 +623,10 @@ and IPv4-mapped private destinations are intentionally blocked.
 
 ### Proxy is not used
 
-Set `ENABLE_PROXY=true`, configure `PROXY_FILE` or `PROXY_URL`, reload the proxy
-pool from `/proxies`, and use a sticky proxy per WhatsApp node.
+Add a proxy from `/my-proxies`, make sure the owner has enabled
+`USER_PROXY_POOL`, and reconnect the WhatsApp node from `/sessions`. If the user
+has no proxy, the node connects directly. The legacy admin file pool is not used
+as a fallback.
 
 ---
 

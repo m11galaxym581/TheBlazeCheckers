@@ -155,6 +155,7 @@ function startServer() {
     app.use('/api/signup', createRateLimiter(20, 60_000));
     app.use('/api/human-challenge', createRateLimiter(60, 60_000));
     app.use('/api/add-session', createRateLimiter(10, 60_000));
+    app.use('/api/user/proxies', createRateLimiter(60, 60_000));
 
 
     // ── 🔐 WEB AUTH HELPERS ─────────────────────────────────────────
@@ -1382,6 +1383,31 @@ function startServer() {
         res.json({ ok: true, webhookUrl: parsed.toString(), webhookSecret: secret });
     });
 
+    // ── Private User Proxy Pool ──
+    app.get("/api/user/proxies", requireAuth, (req, res) => {
+        res.json({ ok: true, ...proxyManager.getUserProxyStatus(req.user.uid) });
+    });
+
+    app.post("/api/user/proxies", requireAuth, (req, res) => {
+        try {
+            const proxy = proxyManager.addUserProxy(req.user.uid, req.body?.url, req.body?.label);
+            audit(req.user.uid, "user_proxy_add", proxy.id, { label: proxy.label, protocol: proxy.protocol });
+            res.json({ ok: true, proxy });
+        } catch (err) {
+            res.status(err.statusCode || 400).json({ ok: false, error: err.message || "Failed to add proxy." });
+        }
+    });
+
+    app.delete("/api/user/proxies/:id", requireAuth, (req, res) => {
+        try {
+            proxyManager.deleteUserProxy(req.user.uid, req.params.id);
+            audit(req.user.uid, "user_proxy_delete", String(req.params.id));
+            res.json({ ok: true });
+        } catch (err) {
+            res.status(err.statusCode || 400).json({ ok: false, error: err.message || "Failed to delete proxy." });
+        }
+    });
+
     // ── Checker Controls ──
     app.get("/api/progress/:uid", requireAuth, (req, res) => {
         const nUid = assertSelfOrAdmin(req, res, req.params.uid);
@@ -1792,6 +1818,22 @@ function startServer() {
     setTimeout(() => { runScheduledBackup().catch(() => {}); }, 60000).unref();
 
     // ── Proxy Pool Management ──
+    app.get("/api/admin/user-proxy-settings", requireAdmin, (req, res) => {
+        res.json({ ok: true, ...proxyManager.getAggregateUserProxyStatus() });
+    });
+
+    app.post("/api/admin/user-proxy-settings", requireOwner, (req, res) => {
+        const enabled = req.body?.enabled === undefined ? proxyManager.userProxyPoolEnabled() : !!req.body.enabled;
+        const limit = req.body?.limit === undefined ? proxyManager.getUserProxyLimit() : Number(req.body.limit);
+        if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+            return res.status(400).json({ ok: false, error: "Proxy limit must be an integer between 1 and 100." });
+        }
+        const ok = config.setDynamicConfig({ USER_PROXY_POOL: enabled, USER_PROXY_LIMIT: limit });
+        if (!ok) return res.status(500).json({ ok: false, error: "Failed to save proxy settings." });
+        audit(req.user.uid, "user_proxy_settings", "system", { enabled, limit });
+        res.json({ ok: true, ...proxyManager.getAggregateUserProxyStatus() });
+    });
+
     app.get("/api/admin/proxies", requireAdmin, (req, res) => {
         res.json({ ok: true, ...proxyManager.getProxyStatus() });
     });
@@ -1976,7 +2018,7 @@ function startServer() {
             ok: true, 
             ...getStats(),
             systemMode: String(config.dynamic.SYSTEM_MODE || "subscription").toLowerCase(), 
-            nodeHealth: state.nodeHealth || {}, nodeMetrics: state.nodeMetrics || {}, proxyStatus: proxyManager.getProxyStatus(), 
+            nodeHealth: state.nodeHealth || {}, nodeMetrics: state.nodeMetrics || {}, proxyStatus: proxyManager.getProxyStatus(), userProxyStatus: proxyManager.getAggregateUserProxyStatus(),
             connectedSessions: Object.values(state.sessions).filter(s=>s.status==="Connected").length, 
             activeJobs: state.processingUsers.size, 
             uptime: process.uptime(), 

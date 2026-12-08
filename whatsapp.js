@@ -156,18 +156,15 @@ async function startSession(sessionId, displayName, requesterInfo, sessionType =
         }
         const { version } = await fetchLatestBaileysVersion();
         
-        // Proxy Pool Logic: one sticky residential proxy per WA node/session.
+        // Strict per-user proxy assignment. A node can only use proxies owned
+        // by the same user; there is deliberately no shared-pool fallback.
         const dynConfig = config.dynamic;
+        const ownerUid = Number(requesterInfo?.id) || null;
         let agent = undefined;
-        let proxyInfo = null;
-        if (dynConfig.ENABLE_PROXY) {
-            proxyInfo = proxyManager.getProxyForSession(sessionId);
-            if (proxyInfo?.url) {
-                agent = proxyManager.createAgent(proxyInfo.url);
-                console.log(`🛡️ [WA] Proxy assigned for ${sessionId}: ${proxyInfo.masked}`);
-            } else {
-                console.warn(`⚠️ [WA] Proxy enabled but no valid proxy found for ${sessionId}`);
-            }
+        let proxyInfo = ownerUid ? proxyManager.getProxyForSession(sessionId, ownerUid) : null;
+        if (proxyInfo?.url) {
+            agent = proxyManager.createAgent(proxyInfo.url);
+            console.log(`🛡️ [WA] Private proxy ${proxyInfo.id} assigned for ${sessionId}`);
         }
 
         const sock = makeWASocket({
@@ -197,11 +194,10 @@ async function startSession(sessionId, displayName, requesterInfo, sessionType =
             sock,
             name: displayName,
             status: "Connecting",
-            owner: requesterInfo.id,
+            owner: ownerUid,
             type: sessionType,
             startedAt: Date.now(),
             proxyId: proxyInfo?.id || null,
-            proxy: proxyInfo?.masked || null,
         });
 
         sock.ev.on("creds.update", saveCreds);
@@ -222,9 +218,9 @@ async function startSession(sessionId, displayName, requesterInfo, sessionType =
 
             if (connection === "open") {
                 _clearReconnect(sessionId);
-                state.setSession(sessionId, { status: "Connected", connectedAt: Date.now(), proxyId: proxyInfo?.id || null, proxy: proxyInfo?.masked || null });
-                if (proxyInfo?.url) proxyManager.markProxyResult(proxyInfo.url, true, Date.now() - (state.sessions[sessionId]?.startedAt || Date.now()));
-                saveSessionMeta(sessionId, requesterInfo.id, sessionType, { proxyId: proxyInfo?.id || null, proxy: proxyInfo?.masked || null, banFlag: false, bannedAt: null, lastError: null });
+                state.setSession(sessionId, { status: "Connected", connectedAt: Date.now(), proxyId: proxyInfo?.id || null });
+                if (proxyInfo?.url) proxyManager.markProxyResult(ownerUid, proxyInfo.id, true, Date.now() - (state.sessions[sessionId]?.startedAt || Date.now()));
+                saveSessionMeta(sessionId, ownerUid, sessionType, { proxyId: proxyInfo?.id || null, proxyScope: "user", banFlag: false, bannedAt: null, lastError: null });
                 if (usePG) pgState.flushSession(sessionId).catch(() => {}); // pairing creds → Postgres now
                 console.log(`[WA] Node Active [${sessionId}]`);
 
@@ -248,13 +244,14 @@ async function startSession(sessionId, displayName, requesterInfo, sessionType =
                 // Only 401 loggedOut permanently wipes creds; 500 badSession retries with backoff.
                 const deadCreds = !banned && (errCode === DisconnectReason.loggedOut);
 
-                if (proxyInfo?.url) proxyManager.markProxyResult(proxyInfo.url, false, 0, rawErr?.message || "connection closed");
+                if (proxyInfo?.url) proxyManager.markProxyResult(ownerUid, proxyInfo.id, false, 0, rawErr?.message || "connection closed");
                 state.removeSession(sessionId);
 
                 const ownerId = (getDB().sessionMeta && getDB().sessionMeta[sessionId] && getDB().sessionMeta[sessionId].owner) || requesterInfo.id;
 
                 if (banned) {
                     _clearReconnect(sessionId);
+                    proxyManager.releaseProxy(sessionId, ownerUid);
                     try {
                         saveSessionMeta(sessionId, ownerId, sessionType, { banFlag: true, bannedAt: new Date().toISOString(), lastError: String(rawErr?.message || "banned by WhatsApp").slice(0, 200) });
                     } catch (_) {}
@@ -265,6 +262,7 @@ async function startSession(sessionId, displayName, requesterInfo, sessionType =
                     notifyAdmins(`Node blocked by WhatsApp: ${sessionId} (${errCode})`, "error");
                 } else if (deadCreds) {
                     _clearReconnect(sessionId);
+                    proxyManager.releaseProxy(sessionId, ownerUid);
                     _cleanupSession(sessionId);
                     deleteSessionMeta(sessionId);
                     if (usePG) pgState.dropWA(sessionId).catch(() => {}); // dead creds must not be restored next boot
@@ -278,6 +276,7 @@ async function startSession(sessionId, displayName, requesterInfo, sessionType =
                     const maxTries = isReplaced ? 4 : (Number(dynConfig.WA_MAX_RECONNECT_TRIES) || 9);
                     if (tries > maxTries) {
                         _clearReconnect(sessionId);
+                        proxyManager.releaseProxy(sessionId, ownerUid);
                         console.error(`[WA] Node ${sessionId} gave up after ${maxTries} reconnect tries (${errCode}: ${errMsg.slice(0, 120)}).`);
                         notifyAdmins(`Node offline: ${sessionId} gave up after ${maxTries} reconnect tries (${errCode}).`, "error");
                     } else {
@@ -369,7 +368,8 @@ async function deleteSession(sessionId) {
     state.removeSession(sessionId);
     _cleanupSession(sessionId);
     if (pgState.active()) await pgState.dropWA(sessionId).catch(() => {});
-    proxyManager.releaseProxy(sessionId);
+    const ownerUid = Number(sess?.owner || getDB().sessionMeta?.[sessionId]?.owner) || null;
+    proxyManager.releaseProxy(sessionId, ownerUid || undefined);
     deleteSessionMeta(sessionId);
 }
 

@@ -330,6 +330,7 @@ function render_app_start(string $title, string $activePath, array $ctx): void
             ['/dashboard', 'Dashboard', 'dashboard'],
             ['/checker',   'Number Checker', 'search'],
             ['/sessions',  'WhatsApp Nodes', 'wifi'],
+            ['/my-proxies','My Proxies', 'globe'],
             ['/lists',     'Saved Lists', 'list'],
             ['/history',   'Scan History', 'history'],
         ],

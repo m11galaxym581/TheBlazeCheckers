@@ -83,10 +83,12 @@ const defaultDynamicConfig = {
     VIP_LIMIT: 10000,            // Limit for VIP users
     SYSTEM_MODE: "subscription", // "free" = everyone can use full system, "subscription" = enforce tiers
     RECONNECT_DELAY: 5000,       // Delay before reconnecting dead node
-    ENABLE_PROXY: false,         // Route WA traffic via proxies
+    ENABLE_PROXY: false,         // Legacy admin file-pool diagnostics toggle
     PROXY_MODE: "pool",          // "pool" = use proxies.txt, "single" = use PROXY_URL
     PROXY_FILE: "proxies.txt",   // one proxy per line
     PROXY_STICKY: true,          // keep same proxy assigned to session
+    USER_PROXY_POOL: true,       // Allow users to route their own WA nodes through private proxies
+    USER_PROXY_LIMIT: 3,         // Default per-user proxy limit (owner configurable: 1-100)
     AUTO_RESPONDER: true,        // Replies if someone messages the node
     AUTO_RESPONDER_MSG: "Automated Node: I cannot read your messages.",
     // ── WhatsApp Anti-Ban Safety Engine ──────────────────────

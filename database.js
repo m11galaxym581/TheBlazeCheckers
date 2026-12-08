@@ -73,6 +73,10 @@ function repairDB(db) {
     if (!db.vouchers) { db.vouchers = {}; changed = true; }
     if (!db.dailyStats) { db.dailyStats = {}; changed = true; }
     if (!db.meta) { db.meta = {}; changed = true; }
+    if (!db.meta.userProxyAssignments || typeof db.meta.userProxyAssignments !== "object" || Array.isArray(db.meta.userProxyAssignments)) {
+        db.meta.userProxyAssignments = {};
+        changed = true;
+    }
     if (db.meta.maintenance === undefined) { db.meta.maintenance = false; changed = true; }
     if (!db.meta.version) { db.meta.version = 5; changed = true; }
     if (!Array.isArray(db.owners)) { db.owners = [parseUid(config.OWNER_ID) || 1]; changed = true; }
